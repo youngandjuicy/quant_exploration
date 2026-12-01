@@ -91,8 +91,8 @@ def load_expected_date_range():
         calendar_df=calendar,
         research_start=config.RESEARCH_START_DATE,
         research_end=config.RESEARCH_END_DATE,
-        lookback=config.MOMENTUM_WINDOW,
-        forward_horizon=config.FORWARD_HORIZON,
+        lookback=config.PANEL_LOOKBACK,
+        forward_horizon=config.PANEL_FORWARD_HORIZON,
     )
 
 
