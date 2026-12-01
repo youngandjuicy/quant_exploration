@@ -1,417 +1,317 @@
-"""因子研究流程：构造研究变量、按区间评价因子。
+"""Stage-scoped factor evaluation using the shared research statistics."""
 
-不依赖具体实验配置、文件路径或投资组合回测。
-"""
+import math
+import operator
+from collections.abc import Mapping, Sequence
+from numbers import Integral, Real
 
+import numpy as np
 import pandas as pd
 
 from .evaluation import (
-    compute_daily_rank_ic,
-    summarize_rank_ic,
     compute_daily_group_returns,
-    summarize_group_returns,
+    compute_daily_rank_ic,
     compute_group_monotonicity,
     compute_long_short_returns,
+    summarize_group_returns,
     summarize_long_short_returns,
+    summarize_rank_ic,
 )
 from .grouping import assign_quantile_groups
 
 
-def get_split_bounds(
-    trading_dates,
-    start_date,
-    end_date,
-    horizon,
-    allow_future_buffer,
-):
-    """
-    获取一个研究区间内允许参与评价的信号日期。
+_SPLITS = ("Discovery", "Validation", "Final_Test")
+_OPERATORS = {
+    ">=": operator.ge,
+    "<=": operator.le,
+    ">": operator.gt,
+    "<": operator.lt,
+    "==": operator.eq,
+    "!=": operator.ne,
+}
+_METRICS = (
+    "n_signal_days",
+    "n_valid_days",
+    "mean_ic",
+    "ic_std",
+    "icir",
+    "positive_ratio",
+    "mean_n_stocks",
+    "n_groups",
+    "group_return_spearman",
+    "n_valid_long_short_days",
+    "mean_long_short",
+    "long_short_std",
+    "long_short_positive_ratio",
+)
 
-    Discovery / Validation:
-        未来收益必须在当前区间内完成。
 
-    Final Test:
-        允许使用研究区间之后的缓冲行情。
-    """
+def get_stage_splits(splits, stage):
+    """Validate stage and prevent overlaps or a buffer into the next split."""
+    if stage not in ("screen", "finalize"):
+        raise ValueError("stage 必须为 screen 或 finalize")
 
-    start = pd.Timestamp(start_date)
-    end = pd.Timestamp(end_date)
-
-    split_dates = trading_dates[
-        (trading_dates >= start)
-        & (trading_dates <= end)
+    normalized = [
+        (name, pd.Timestamp(start), pd.Timestamp(end), allow_buffer)
+        for name, start, end, allow_buffer in splits
     ]
+    names = tuple(name for name, *_ in normalized)
+    allowed = (_SPLITS[:2], _SPLITS) if stage == "screen" else (_SPLITS,)
+    if names not in allowed:
+        raise ValueError(f"{stage} 的研究区间需要按 Discovery、Validation、Final_Test 顺序配置")
 
-    if len(split_dates) == 0:
-        raise ValueError(
-            f"研究区间没有交易日：{start_date} ~ {end_date}"
-        )
+    previous_end = None
+    for name, start, end, allow_buffer in normalized:
+        if pd.isna(start) or pd.isna(end) or start > end:
+            raise ValueError(f"研究区间起止日期无效：{name}")
+        if previous_end is not None and start <= previous_end:
+            raise ValueError("研究区间必须依次排列且互不重叠")
+        if name != "Final_Test" and allow_buffer:
+            raise ValueError(f"{name} 不允许使用区间外的目标行情")
+        previous_end = end
 
-    if allow_future_buffer:
-        signal_end = split_dates[-1]
-
-    else:
-        if len(split_dates) <= horizon:
-            raise ValueError(
-                f"研究区间交易日不足：{start_date} ~ {end_date}"
-            )
-
-        signal_end = split_dates[-horizon - 1]
-
-    return split_dates[0], signal_end
+    return normalized[:2] if stage == "screen" else normalized
 
 
+def _panel_scope(daily_panel, trading_dates, splits, lookback, horizon):
+    """Clip callback inputs to the active stage and locate eligible signals."""
+    if daily_panel.empty or "date" not in daily_panel:
+        raise ValueError("行情面板必须非空且包含 date")
+    calendar = pd.DatetimeIndex(pd.to_datetime(trading_dates)).normalize()
+    if calendar.hasnans or calendar.has_duplicates or not calendar.is_monotonic_increasing:
+        raise ValueError("交易日历必须有效、严格递增且唯一")
 
-def build_research_variables(
-    daily_panel,
-    trading_dates,
-    factor_spec,
-    target_spec,
-):
-    """
-    根据实验配置构造因子和预测目标。
+    bounds = []
+    for name, start, end, allow_buffer in splits:
+        first = calendar.searchsorted(start, side="left")
+        last = calendar.searchsorted(end, side="right") - 1
+        if first > last:
+            raise ValueError(f"研究区间没有交易日：{name}")
+        last_signal = last if allow_buffer else last - horizon
+        if last_signal < first:
+            raise ValueError(f"研究区间交易日不足：{name}")
+        bounds.append((name, calendar[first], calendar[last_signal]))
 
-    两个函数均遵循统一接口：
+    data_start_index = calendar.searchsorted(bounds[0][1]) - lookback
+    last_signal = bounds[-1][2]
+    data_end_index = calendar.searchsorted(last_signal) + horizon
+    if data_start_index < 0 or data_end_index >= len(calendar):
+        raise ValueError("交易日历缺少因子回看或预测目标所需的缓冲")
 
-    Factor:
-        date, code, factor
+    data_start, data_end = calendar[data_start_index], calendar[data_end_index]
+    dates = pd.to_datetime(daily_panel["date"])
+    if dates.isna().any():
+        raise ValueError("行情数据存在无效日期")
+    if dates.min() > data_start or dates.max() < data_end:
+        raise ValueError(f"行情数据缺少所需的日期覆盖：{data_start.date()} ~ {data_end.date()}")
 
-    Target:
-        date, code, target
-    """
+    active = dates.between(data_start, data_end)
+    scoped_panel = daily_panel if active.all() else daily_panel.loc[active]
+    return scoped_panel, calendar[data_start_index:data_end_index + 1], bounds
 
-    # ------------------------------------------
-    # 1. 构造因子
-    # ------------------------------------------
 
-    print("\n========== 因子构造 ==========")
-    print("因子名称：", factor_spec["name"])
+def _build_variable(daily_panel, trading_dates, spec, value_column):
+    required = {"date", "code", *spec["required_columns"]}
+    missing = required.difference(daily_panel.columns)
+    if missing:
+        raise ValueError(f"{value_column} 缺少行情字段：{sorted(missing)}")
+    result = spec["function"](daily_panel, trading_dates, **spec["params"])
+    output_columns = ["date", "code", value_column]
+    if not isinstance(result, pd.DataFrame) or not set(output_columns).issubset(result.columns):
+        raise ValueError(f"{value_column} 必须返回包含 {output_columns} 的 DataFrame")
+    if len(result) != len(daily_panel):
+        raise ValueError(f"{value_column} 输出行数与行情数据不一致")
 
-    factor_df = factor_spec["function"](
-        daily_panel,
-        trading_dates,
-        **factor_spec["params"],
-    )
+    # Compare values in a common representation across Arrow/pandas dtypes.
+    panel_dates = pd.to_datetime(daily_panel["date"]).to_numpy(dtype="datetime64[ns]")
+    result_dates = pd.to_datetime(result["date"]).to_numpy(dtype="datetime64[ns]")
+    panel_codes = daily_panel["code"].astype("string").reset_index(drop=True)
+    result_codes = result["code"].astype("string").reset_index(drop=True)
+    if not np.array_equal(panel_dates, result_dates) or not panel_codes.equals(result_codes):
+        raise ValueError(f"{value_column} 的 date、code 必须与行情逐行对齐")
 
-    if len(factor_df) != len(daily_panel):
-        raise ValueError(
-            "因子函数输出行数与行情数据不一致"
-        )
+    return pd.DataFrame({
+        "date": result_dates,
+        "code": result_codes,
+        value_column: result[value_column].reset_index(drop=True),
+    })
 
-    if not {"date", "code", "factor"}.issubset(
-        factor_df.columns
+
+def build_factor_data(daily_panel, trading_dates, factor_spec):
+    """Build aligned date/code/factor rows without creating a target."""
+    return _build_variable(daily_panel, trading_dates, factor_spec, "factor")
+
+
+def _candidate_names(stage, factor_specs, selected_factors):
+    if not isinstance(factor_specs, Mapping) or not factor_specs:
+        raise ValueError("因子配置必须为非空的名称映射")
+    if stage == "screen":
+        if selected_factors is not None:
+            raise ValueError("Screen 必须评价全部候选因子")
+        return list(factor_specs)
+
+    if (
+        isinstance(selected_factors, (str, bytes))
+        or not isinstance(selected_factors, Sequence)
+        or not selected_factors
+        or any(not isinstance(name, str) for name in selected_factors)
     ):
-        raise ValueError(
-            "因子函数输出不符合统一接口"
-        )
+        raise ValueError("Finalize 必须提供非空的已锁定因子名单")
+    if len(set(selected_factors)) != len(selected_factors):
+        raise ValueError("已锁定因子名单存在重复")
+    missing = set(selected_factors).difference(factor_specs)
+    if missing:
+        raise ValueError(f"已锁定因子未定义：{sorted(missing)}")
+    return selected_factors
 
-    print("因子构造完成")
-    print(
-        "有效因子数量：",
-        factor_df["factor"].notna().sum(),
-    )
 
-    # ------------------------------------------
-    # 2. 构造预测目标
-    # ------------------------------------------
+def _evaluate_split(factor_df, target_df, name, split, start, end, n_groups, min_stocks):
+    daily_ic = compute_daily_rank_ic(factor_df, target_df, min_stocks=min_stocks)
+    groups = assign_quantile_groups(factor_df, n_groups=n_groups, min_stocks=min_stocks)
+    daily_group_returns = compute_daily_group_returns(groups, target_df, n_groups=n_groups)
+    daily_long_short = compute_long_short_returns(daily_group_returns, low_group=1, high_group=n_groups)
 
-    print("\n========== 预测目标构造 ==========")
-    print("目标名称：", target_spec["name"])
+    ic = summarize_rank_ic(daily_ic)
+    group_summary = summarize_group_returns(daily_group_returns)
+    monotonicity = compute_group_monotonicity(group_summary)
+    long_short = summarize_long_short_returns(daily_long_short)
+    signal = {"signal_start": start, "signal_end": end, "n_signal_days": len(daily_ic)}
+    factor_evaluation = {
+        **signal,
+        **ic,
+        **monotonicity,
+        "n_valid_long_short_days": long_short["n_valid_days"],
+        "mean_long_short": long_short["mean_long_short"],
+        "long_short_std": long_short["long_short_std"],
+        "long_short_positive_ratio": long_short["positive_ratio"],
+        **{
+            f"group_{group}_mean_target": mean
+            for group, mean in zip(group_summary["group"], group_summary["mean_target"])
+        },
+    }
+    outputs = {
+        "daily_rank_ic": daily_ic,
+        "rank_ic_summary": pd.DataFrame([{**ic, **signal}]),
+        "daily_group_returns": daily_group_returns,
+        "group_summary": group_summary.assign(signal_start=start, signal_end=end),
+        "group_monotonicity": pd.DataFrame([{**monotonicity, **signal}]),
+        "daily_long_short_returns": daily_long_short,
+        "long_short_summary": pd.DataFrame([{**long_short, **signal}]),
+        "factor_evaluation": pd.DataFrame([factor_evaluation]),
+    }
+    for frame in outputs.values():
+        frame.insert(0, "split", split)
+        frame.insert(0, "factor", name)
+    return outputs
 
-    target_df = target_spec["function"](
-        daily_panel,
-        trading_dates,
-        **target_spec["params"],
-    )
 
-    if len(target_df) != len(daily_panel):
-        raise ValueError(
-            "目标函数输出行数与行情数据不一致"
-        )
+def _validate_selection_rules(rules, metrics):
+    for rule in rules:
+        if not isinstance(rule, Mapping) or set(rule) != {"split", "metric", "op", "threshold"}:
+            raise ValueError("筛选规则需要 split、metric、op 和 threshold")
+        if rule["split"] not in _SPLITS[:2]:
+            raise ValueError("筛选规则仅可引用 Discovery 或 Validation")
+        if rule["metric"] not in metrics or rule["op"] not in _OPERATORS:
+            raise ValueError(f"筛选规则指标或运算符无效：{rule}")
+        threshold = rule["threshold"]
+        if isinstance(threshold, bool) or not isinstance(threshold, Real) or not math.isfinite(threshold):
+            raise ValueError(f"筛选阈值必须是有限数值：{rule}")
 
-    if not {"date", "code", "target"}.issubset(
-        target_df.columns
-    ):
-        raise ValueError(
-            "目标函数输出不符合统一接口"
-        )
 
-    print("预测目标构造完成")
-    print(
-        "有效目标数量：",
-        target_df["target"].notna().sum(),
-    )
+def _selection_report(evaluation, rules, metrics):
+    records = []
+    for name, frame in evaluation.groupby("factor", sort=False):
+        by_split = frame.set_index("split")
+        reasons = []
+        proposed = bool(rules)
+        for rule in rules:
+            split, metric, op = rule["split"], rule["metric"], rule["op"]
+            threshold = rule["threshold"]
+            value = by_split.at[split, metric]
+            if not math.isfinite(value):
+                outcome = "missing"
+            elif _OPERATORS[op](value, threshold):
+                outcome = "passed"
+            else:
+                outcome = "failed"
+            proposed = proposed and outcome == "passed"
+            reasons.append(f"{split}.{metric} ({value}) {op} {threshold}: {outcome}")
 
-    return factor_df, target_df
-
+        status = "manual_review"
+        if rules:
+            status = "proposed" if proposed else "rejected"
+        records.append({
+            "factor": name,
+            "proposed": proposed,
+            "status": status,
+            "reason": "; ".join(reasons) if rules else "未配置筛选规则，等待人工确认",
+            **{
+                f"{split}_{metric}": by_split.at[split, metric]
+                for split in _SPLITS[:2]
+                for metric in metrics
+            },
+        })
+    return pd.DataFrame(records)
 
 
 def run_factor_evaluation(
-    factor_df,
-    target_df,
+    daily_panel,
     trading_dates,
-    horizon,
+    *,
+    stage,
+    factor_specs,
+    target_spec,
     splits,
     n_groups=10,
     min_stocks=30,
+    selection_rules=(),
+    selected_factors=None,
 ):
+    """Evaluate Screen candidates or only the names approved for Finalize.
+
+    The caller owns selection persistence. Each statistic receives eligible
+    signal rows for one split, and callbacks see only the active data range.
     """
-    综合评价因子：
-    1. Rank IC
-    2. 分组收益
-    3. 分组收益单调性
-    4. 理论多空收益
+    active_splits = get_stage_splits(splits, stage)
+    names = _candidate_names(stage, factor_specs, selected_factors)
+    horizon = target_spec["horizon"]
+    lookbacks = [factor_specs[name]["lookback"] for name in names]
+    if isinstance(horizon, bool) or not isinstance(horizon, Integral) or horizon < 1:
+        raise ValueError("预测目标 horizon 必须是正整数")
+    if target_spec["params"].get("horizon", horizon) != horizon:
+        raise ValueError("预测目标参数 horizon 与区间截尾 horizon 必须一致")
+    if any(isinstance(n, bool) or not isinstance(n, Integral) or n < 0 for n in lookbacks):
+        raise ValueError("因子 lookback 必须是非负整数")
 
-    所有评价统一使用 Discovery / Validation /
-    Final Test 的信号日期边界。
-    """
+    metrics = (*_METRICS, *(f"group_{group}_mean_target" for group in range(1, n_groups + 1)))
+    if stage == "screen":
+        selection_rules = tuple(selection_rules)
+        _validate_selection_rules(selection_rules, metrics)
 
-    if not splits:
-        raise ValueError("研究区间配置不能为空")
-
-    # ------------------------------------------
-    # 1. Rank IC
-    # ------------------------------------------
-
-    print("\n========== 每日 Rank IC ==========")
-
-    daily_ic = compute_daily_rank_ic(
-        factor_df,
-        target_df,
-        min_stocks=min_stocks,
+    panel, calendar, bounds = _panel_scope(
+        daily_panel, trading_dates, active_splits, max(lookbacks), horizon,
     )
+    target = _build_variable(panel, calendar, target_spec, "target")
+    split_rows = []
+    for split, start, end in bounds:
+        rows = target["date"].between(start, end)
+        if not rows.any():
+            raise ValueError(f"行情面板缺少研究区间内的信号日期：{split}")
+        split_rows.append((split, start, end, rows))
 
-    print("有效 IC 交易日数：",
-          daily_ic["rank_ic"].notna().sum())
-
-    # ------------------------------------------
-    # 2. 因子分组
-    # ------------------------------------------
-
-    print("\n========== 因子分组 ==========")
-
-    group_df = assign_quantile_groups(
-        factor_df,
-        n_groups=n_groups,
-        min_stocks=min_stocks,
-    )
-
-    # 注意：分组只依据因子，不依据未来收益
-    daily_group_returns = compute_daily_group_returns(
-        group_df,
-        target_df,
-        n_groups=n_groups,
-    )
-
-    del group_df
-
-    # ------------------------------------------
-    # 3. 理论多空收益
-    # ------------------------------------------
-
-    daily_long_short = compute_long_short_returns(
-        daily_group_returns,
-        low_group=1,
-        high_group=n_groups,
-    )
-
-    # ------------------------------------------
-    # 4. 按研究区间分别评价
-    # ------------------------------------------
-
-    ic_daily_results = []
-    ic_summary_results = []
-
-    group_daily_results = []
-    group_summary_results = []
-    monotonicity_results = []
-
-    long_short_daily_results = []
-    long_short_summary_results = []
-
-    for (
-        split_name,
-        start_date,
-        end_date,
-        allow_future_buffer,
-    ) in splits:
-
-        signal_start, signal_end = get_split_bounds(
-            trading_dates,
-            start_date,
-            end_date,
-            horizon,
-            allow_future_buffer,
-        )
-
-        # 三类每日结果统一使用相同信号日期边界
-        split_ic = daily_ic.loc[
-            daily_ic["date"].between(
-                signal_start,
-                signal_end,
+    results = {}
+    for name in names:
+        factor = build_factor_data(panel, calendar, factor_specs[name])
+        for split, start, end, rows in split_rows:
+            outputs = _evaluate_split(
+                factor.loc[rows], target.loc[rows], name, split, start, end, n_groups, min_stocks,
             )
-        ].copy()
+            for key, frame in outputs.items():
+                results.setdefault(key, []).append(frame)
 
-        split_groups = daily_group_returns.loc[
-            daily_group_returns["date"].between(
-                signal_start,
-                signal_end,
-            )
-        ].copy()
-
-        split_long_short = daily_long_short.loc[
-            daily_long_short["date"].between(
-                signal_start,
-                signal_end,
-            )
-        ].copy()
-
-        # --------------------------------------
-        # 4.1 Rank IC 汇总
-        # --------------------------------------
-
-        ic_summary = summarize_rank_ic(
-            split_ic
+    combined = {key: pd.concat(frames, ignore_index=True) for key, frames in results.items()}
+    if stage == "screen":
+        combined["selection_report"] = _selection_report(
+            combined["factor_evaluation"], selection_rules, metrics,
         )
-
-        ic_summary.update({
-            "split": split_name,
-            "signal_start": signal_start,
-            "signal_end": signal_end,
-            "n_signal_days": len(split_ic),
-        })
-
-        split_ic.insert(0, "split", split_name)
-
-        ic_daily_results.append(split_ic)
-        ic_summary_results.append(ic_summary)
-
-        # --------------------------------------
-        # 4.2 分组收益汇总
-        # --------------------------------------
-
-        group_summary = summarize_group_returns(
-            split_groups
-        )
-
-        group_summary.insert(
-            0,
-            "split",
-            split_name,
-        )
-
-        group_summary["signal_start"] = signal_start
-        group_summary["signal_end"] = signal_end
-
-        # 分组收益单调性
-        monotonicity = compute_group_monotonicity(
-            group_summary
-        )
-
-        monotonicity.update({
-            "split": split_name,
-            "signal_start": signal_start,
-            "signal_end": signal_end,
-            "n_signal_days": len(split_ic),
-        })
-
-        split_groups.insert(
-            0,
-            "split",
-            split_name,
-        )
-
-        group_daily_results.append(split_groups)
-        group_summary_results.append(group_summary)
-        monotonicity_results.append(monotonicity)
-
-        # --------------------------------------
-        # 4.3 理论多空收益汇总
-        # --------------------------------------
-
-        long_short_summary = summarize_long_short_returns(
-            split_long_short
-        )
-
-        long_short_summary.update({
-            "split": split_name,
-            "signal_start": signal_start,
-            "signal_end": signal_end,
-            "n_signal_days": len(split_ic),
-        })
-
-        split_long_short.insert(
-            0,
-            "split",
-            split_name,
-        )
-
-        long_short_daily_results.append(split_long_short)
-        long_short_summary_results.append(
-            long_short_summary
-        )
-
-        # --------------------------------------
-        # 4.4 输出区间摘要
-        # --------------------------------------
-
-        print(f"\n========== {split_name} ==========")
-
-        print(
-            "信号区间：",
-            signal_start.date(),
-            "~",
-            signal_end.date(),
-        )
-
-        print("Mean IC：", ic_summary["mean_ic"])
-        print("ICIR：", ic_summary["icir"])
-
-        print(
-            "Group Return Spearman：",
-            monotonicity["group_return_spearman"],
-        )
-
-        print(
-            "Mean Long-Short：",
-            long_short_summary["mean_long_short"],
-        )
-
-    # ------------------------------------------
-    # 5. 整理最终结果
-    # ------------------------------------------
-
-    return {
-        "daily_rank_ic": pd.concat(
-            ic_daily_results,
-            ignore_index=True,
-        ),
-
-        "rank_ic_summary": pd.DataFrame(
-            ic_summary_results
-        ),
-
-        "daily_group_returns": pd.concat(
-            group_daily_results,
-            ignore_index=True,
-        ),
-
-        "group_summary": pd.concat(
-            group_summary_results,
-            ignore_index=True,
-        ),
-
-        "group_monotonicity": pd.DataFrame(
-            monotonicity_results
-        ),
-
-        "daily_long_short_returns": pd.concat(
-            long_short_daily_results,
-            ignore_index=True,
-        ),
-
-        "long_short_summary": pd.DataFrame(
-            long_short_summary_results
-        ),
-    }
-
+    return combined
