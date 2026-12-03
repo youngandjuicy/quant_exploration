@@ -571,6 +571,36 @@ w_i=\frac{1}{N_g}
 
 理论多空收益则保留为逐期收益序列，不应将其直接等同于已经完整模拟融资融券、保证金和借券费用的真实多空账户收益。
 
+## 6.5 市场筹码收益
+
+`mkt_holding_ret` 是每个市场交易日的股票 `holding_ret` 加权均值。样本来自现有沪深 A 股面板，只有筹码收益有限且权重为有限正数的股票进入当日分子和分母。流通市值加权是本项目的研报复现假设。指标在当日成交数据齐备后可计算，由独立脚本发布。
+
+权重按股票和交易日依次使用以下来源。`float_market_value`、`float_shares`、`unadjusted_close` 是可选的本地面板字段，BaoStock 的 `close` 只有在该条记录标为 `adjustflag=3` 时作为未复权收盘价使用。
+
+1. 直接提供的流通市值。
+2. 流通股本乘未复权收盘价。
+3. `volume / (turn / 100)` 推算的流通股本乘未复权收盘价。
+4. `amount / (turn / 100)` 作为代理，等于推算的流通股本乘**当日成交均价**。
+
+BaoStock 的 `volume` 以股计，`amount` 以人民币元计，`turn` 是成交股数除以当日流通股数再乘 100 的百分数。第三、四种口径要求 `0 < turn <= 100`。成交均价代理在日内价格波动时可能与收盘市值不同，低换手率的舍入也会放大估计误差。缺失权重按当日缺失处理。 [BaoStock 字段说明](https://baostock.com/mainContent?file=DailyUpdates.md)
+
+```powershell
+python -m pip install -e '.[plots]'
+python scripts/build_market_holding_ret.py --experiment market_chip_v1
+```
+
+脚本离线读取本地面板和日历，默认使用研究配置的观察区间，并读取 250 个市场交易日的因子历史。可以用 `--start-date`、`--end-date` 指定观察区间。产物写到 `results/<experiment>/market_state/`，同名已发布目录受覆盖保护。
+
+| 产物 | 内容 |
+|---|---|
+| `mkt_holding_ret.csv` | 每个市场交易日的 `date, mkt_holding_ret` |
+| `mkt_holding_ret_monthly.csv` | 真实月末交易日的当日值。月中结束不提前采样，缺失值原样保留 |
+| `weight_coverage.csv` | 有效股票数和权重、各来源的贡献、缺失与异常权重、单股最大权重占比 |
+| `summary.csv`、`mkt_holding_ret.png` | 均值、中位数、样本标准差、正值比例、有效期数，以及日频与月末序列图 |
+| `experiment_config.json` | 输入、区间、权重口径和来源记录 |
+
+`market_weight_coverage` 的分母是当天面板中**可观测**的全部正权重。它表示同时具有有效因子的股票覆盖了多少可观测权重。`weight_count_coverage` 表示权重可得的股票行比例，`factor_sample_coverage` 表示有效因子样本中有权重的股票比例。`max_weight_share` 和 `max_weight_to_median` 用于检查集中度和极端权重，统计不据此剔除股票。
+
 # 7. 回测输出文件说明
 
 | 文件 | 主要内容 |
