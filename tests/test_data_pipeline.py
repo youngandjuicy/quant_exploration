@@ -289,7 +289,7 @@ class TestDataPipeline(unittest.TestCase):
         raw_dir = self.root / "raw"
         cache_dir = raw_dir / "baostock" / "daily"
         self._seed_cache("2017-12-04", "2026-01-12", cache_dir=cache_dir)
-        dates = pd.date_range("2014-10-01", "2026-03-31")
+        dates = pd.date_range("2013-10-01", "2026-03-31")
         calendar = self.root / "trade_calendar.csv"
         pd.DataFrame({
             "calendar_date": dates.strftime("%Y-%m-%d"),
@@ -315,8 +315,8 @@ class TestDataPipeline(unittest.TestCase):
             return plan
 
         cases = (
-            ("2015-01-01", "2024-12-31", "2014-12-04", "2025-01-07", 1, 0),
-            ("2020-01-01", "2025-12-31", "2019-12-04", "2026-01-07", 0, 1),
+            ("2015-01-01", "2024-12-31", "2014-01-16", "2025-01-07", 1, 0),
+            ("2020-01-01", "2025-12-31", "2019-01-16", "2026-01-07", 0, 1),
         )
         with (
             patch.object(config, "DATA_RAW_DIR", raw_dir),
@@ -414,16 +414,16 @@ class TestDataPipeline(unittest.TestCase):
             self.assertNotEqual(calendar_path.read_bytes(), old_calendar)
 
     def test_configured_range_uses_longest_factor_and_actual_exit(self):
-        dates = pd.date_range("2019-10-01", "2025-02-15")
+        dates = pd.date_range("2018-10-01", "2025-02-15")
         calendar = pd.DataFrame({"date": dates, "is_trading_day": dates.day_of_week < 5})
         settings = config.load_experiment_config()
-        settings["factor_specs"]["long_history"] = {"lookback": 30}
+        settings["factor_specs"]["long_history"] = {"lookback": 260}
         with patch.object(config, "load_experiment_config", return_value=settings):
             needed = get_required_data_range(
                 calendar, "2020-01-01", "2024-12-27",
                 lookback=config.PANEL_LOOKBACK, forward_horizon=config.PANEL_FORWARD_HORIZON,
             )
-        self.assertEqual(needed["data_start_date"], "2019-11-20")
+        self.assertEqual(needed["data_start_date"], "2019-01-02")
         # Weekly exit on Jan 6 is later than the fifth forward session on Jan 3.
         self.assertEqual(needed["data_end_date"], "2025-01-06")
 

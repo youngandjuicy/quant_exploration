@@ -57,6 +57,7 @@ TEST_END_DATE = "2025-12-31"
 
 # 因子参数
 MOMENTUM_WINDOW = 20
+CHIP_LOOKBACK = 250
 FORWARD_HORIZON = 5
 
 # 沪深 A 股
@@ -71,6 +72,7 @@ DEFAULT_EXPERIMENT_NAME = "momentum_v1"
 
 def load_experiment_config():
     """Return the current experiment definition and its callable specifications."""
+    from .research.chip_distribution import compute_holding_ret
     from .research.factors import compute_momentum
     from .research.labels import compute_forward_return
 
@@ -83,6 +85,12 @@ def load_experiment_config():
                 "params": {"window": MOMENTUM_WINDOW},
                 "lookback": MOMENTUM_WINDOW,
                 "required_columns": ["close", "tradestatus", "isST"],
+            },
+            "holding_ret": {
+                "function": compute_holding_ret,
+                "params": {"window": CHIP_LOOKBACK},
+                "lookback": CHIP_LOOKBACK,
+                "required_columns": ["volume", "amount", "turn", "tradestatus", "isST"],
             },
         },
         "target_spec": {
