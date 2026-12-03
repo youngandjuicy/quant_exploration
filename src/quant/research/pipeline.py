@@ -15,9 +15,9 @@ from .evaluation import (
     compute_long_short_returns,
     summarize_group_returns,
     summarize_long_short_returns,
-    summarize_rank_ic,
 )
 from .grouping import assign_quantile_groups
+from .planning import bind_coverage, build_evaluation_plan
 
 
 _SPLITS = ("Discovery", "Validation", "Final_Test")
@@ -52,7 +52,7 @@ def get_stage_splits(splits, stage):
         raise ValueError("stage 必须为 screen 或 finalize")
 
     normalized = [
-        (name, pd.Timestamp(start), pd.Timestamp(end), allow_buffer)
+        (name, pd.Timestamp(start).normalize(), pd.Timestamp(end).normalize(), allow_buffer)
         for name, start, end, allow_buffer in splits
     ]
     names = tuple(name for name, *_ in normalized)
@@ -73,73 +73,51 @@ def get_stage_splits(splits, stage):
     return normalized[:2] if stage == "screen" else normalized
 
 
-def _panel_scope(daily_panel, trading_dates, splits, lookback, horizon):
-    """Clip callback inputs to the active stage and locate eligible signals."""
-    if daily_panel.empty or "date" not in daily_panel:
-        raise ValueError("行情面板必须非空且包含 date")
-    calendar = pd.DatetimeIndex(pd.to_datetime(trading_dates)).normalize()
-    if calendar.hasnans or calendar.has_duplicates or not calendar.is_monotonic_increasing:
-        raise ValueError("交易日历必须有效、严格递增且唯一")
-
-    bounds = []
-    for name, start, end, allow_buffer in splits:
-        first = calendar.searchsorted(start, side="left")
-        last = calendar.searchsorted(end, side="right") - 1
-        if first > last:
-            raise ValueError(f"研究区间没有交易日：{name}")
-        last_signal = last if allow_buffer else last - horizon
-        if last_signal < first:
-            raise ValueError(f"研究区间交易日不足：{name}")
-        bounds.append((name, calendar[first], calendar[last_signal]))
-
-    data_start_index = calendar.searchsorted(bounds[0][1]) - lookback
-    last_signal = bounds[-1][2]
-    data_end_index = calendar.searchsorted(last_signal) + horizon
-    if data_start_index < 0 or data_end_index >= len(calendar):
-        raise ValueError("交易日历缺少因子回看或预测目标所需的缓冲")
-
-    data_start, data_end = calendar[data_start_index], calendar[data_end_index]
-    dates = pd.to_datetime(daily_panel["date"])
-    if dates.isna().any():
-        raise ValueError("行情数据存在无效日期")
-    if dates.min() > data_start or dates.max() < data_end:
-        raise ValueError(f"行情数据缺少所需的日期覆盖：{data_start.date()} ~ {data_end.date()}")
-
-    active = dates.between(data_start, data_end)
-    scoped_panel = daily_panel if active.all() else daily_panel.loc[active]
-    return scoped_panel, calendar[data_start_index:data_end_index + 1], bounds
+_KEYS = ["date", "code"]
 
 
-def _build_variable(daily_panel, trading_dates, spec, value_column):
-    required = {"date", "code", *spec["required_columns"]}
-    missing = required.difference(daily_panel.columns)
+def _panel_columns(daily_panel, spec, component):
+    columns = list(dict.fromkeys([*_KEYS, *spec["required_columns"]]))
+    missing = set(columns).difference(daily_panel.columns)
     if missing:
-        raise ValueError(f"{value_column} 缺少行情字段：{sorted(missing)}")
-    result = spec["function"](daily_panel, trading_dates, **spec["params"])
-    output_columns = ["date", "code", value_column]
-    if not isinstance(result, pd.DataFrame) or not set(output_columns).issubset(result.columns):
-        raise ValueError(f"{value_column} 必须返回包含 {output_columns} 的 DataFrame")
-    if len(result) != len(daily_panel):
-        raise ValueError(f"{value_column} 输出行数与行情数据不一致")
+        raise ValueError(f"{component} 缺少行情字段：{sorted(missing)}")
+    return columns
 
-    # Compare values in a common representation across Arrow/pandas dtypes.
-    panel_dates = pd.to_datetime(daily_panel["date"]).to_numpy(dtype="datetime64[ns]")
-    result_dates = pd.to_datetime(result["date"]).to_numpy(dtype="datetime64[ns]")
-    panel_codes = daily_panel["code"].astype("string").reset_index(drop=True)
-    result_codes = result["code"].astype("string").reset_index(drop=True)
-    if not np.array_equal(panel_dates, result_dates) or not panel_codes.equals(result_codes):
-        raise ValueError(f"{value_column} 的 date、code 必须与行情逐行对齐")
 
+def _normalize_keys(frame):
     return pd.DataFrame({
-        "date": result_dates,
-        "code": result_codes,
-        value_column: result[value_column].reset_index(drop=True),
+        "date": pd.to_datetime(frame["date"]).dt.normalize().to_numpy(dtype="datetime64[ns]"),
+        "code": frame["code"].astype("string").str.strip().reset_index(drop=True),
     })
 
 
+def _normalize_values(frame, column):
+    required = {*_KEYS, column}
+    if not isinstance(frame, pd.DataFrame) or not required.issubset(frame.columns):
+        raise ValueError(f"{column} 必须返回 date、code、{column} 字段")
+    keys = _normalize_keys(frame)
+    if keys.isna().any().any() or keys["code"].eq("").any():
+        raise ValueError(f"{column} 存在缺失日期或股票代码")
+    if keys.duplicated().any():
+        raise ValueError(f"{column} 存在重复的股票-日期记录")
+    keys[column] = pd.to_numeric(frame[column], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+    return keys
+
+
 def build_factor_data(daily_panel, trading_dates, factor_spec):
-    """Build aligned date/code/factor rows without creating a target."""
-    return _build_variable(daily_panel, trading_dates, factor_spec, "factor")
+    """Compute a point-in-time factor and check that it preserves the panel's keys."""
+    columns = _panel_columns(daily_panel, factor_spec, "factor")
+    values = factor_spec["function"](daily_panel[columns], trading_dates, **factor_spec["params"])
+    factor = _normalize_values(values, "factor")
+    panel_keys = _normalize_keys(daily_panel)
+    if len(factor) != len(panel_keys):
+        raise ValueError("factor 输出行数与行情数据不一致")
+    if factor[_KEYS].equals(panel_keys):
+        return factor
+    aligned = panel_keys.merge(factor, on=_KEYS, how="left", validate="one_to_one", indicator=True)
+    if not aligned["_merge"].eq("both").all():
+        raise ValueError("factor 的 date、code 必须覆盖相同的行情键")
+    return aligned.drop(columns="_merge")
 
 
 def _candidate_names(stage, factor_specs, selected_factors):
@@ -165,13 +143,14 @@ def _candidate_names(stage, factor_specs, selected_factors):
     return selected_factors
 
 
-def _evaluate_split(factor_df, target_df, name, split, start, end, n_groups, min_stocks):
+def _evaluate_split(factor_df, target_df, name, split, start, end, n_groups, min_stocks, sampling_spec):
     daily_ic = compute_daily_rank_ic(factor_df, target_df, min_stocks=min_stocks)
     groups = assign_quantile_groups(factor_df, n_groups=n_groups, min_stocks=min_stocks)
     daily_group_returns = compute_daily_group_returns(groups, target_df, n_groups=n_groups)
     daily_long_short = compute_long_short_returns(daily_group_returns, low_group=1, high_group=n_groups)
 
-    ic = summarize_rank_ic(daily_ic)
+    frequency = sampling_spec["name"]
+    ic = sampling_spec["summarize_ic"](daily_ic)
     group_summary = summarize_group_returns(daily_group_returns)
     monotonicity = compute_group_monotonicity(group_summary)
     long_short = summarize_long_short_returns(daily_long_short)
@@ -190,12 +169,12 @@ def _evaluate_split(factor_df, target_df, name, split, start, end, n_groups, min
         },
     }
     outputs = {
-        "daily_rank_ic": daily_ic,
+        f"{frequency}_rank_ic": daily_ic,
         "rank_ic_summary": pd.DataFrame([{**ic, **signal}]),
-        "daily_group_returns": daily_group_returns,
+        f"{frequency}_group_returns": daily_group_returns,
         "group_summary": group_summary.assign(signal_start=start, signal_end=end),
         "group_monotonicity": pd.DataFrame([{**monotonicity, **signal}]),
-        "daily_long_short_returns": daily_long_short,
+        f"{frequency}_long_short_returns": daily_long_short,
         "long_short_summary": pd.DataFrame([{**long_short, **signal}]),
         "factor_evaluation": pd.DataFrame([factor_evaluation]),
     }
@@ -261,55 +240,106 @@ def run_factor_evaluation(
     stage,
     factor_specs,
     target_spec,
+    sampling_spec,
     splits,
     n_groups=10,
     min_stocks=30,
     selection_rules=(),
     selected_factors=None,
+    plan=None,
 ):
     """Evaluate Screen candidates or only the names approved for Finalize.
 
-    The caller owns selection persistence. Each statistic receives eligible
-    signal rows for one split, and callbacks see only the active data range.
+    CLI callers pass the plan used to read the panel. Standalone callers use
+    the same planner here. The caller owns selection persistence.
     """
     active_splits = get_stage_splits(splits, stage)
     names = _candidate_names(stage, factor_specs, selected_factors)
-    horizon = target_spec["horizon"]
     lookbacks = [factor_specs[name]["lookback"] for name in names]
-    if isinstance(horizon, bool) or not isinstance(horizon, Integral) or horizon < 1:
-        raise ValueError("预测目标 horizon 必须是正整数")
-    if target_spec["params"].get("horizon", horizon) != horizon:
-        raise ValueError("预测目标参数 horizon 与区间截尾 horizon 必须一致")
     if any(isinstance(n, bool) or not isinstance(n, Integral) or n < 0 for n in lookbacks):
         raise ValueError("因子 lookback 必须是非负整数")
+    if plan is None:
+        plan = build_evaluation_plan(
+            trading_dates, active_splits, lookback=max(lookbacks),
+            target_spec=target_spec, sampling_spec=sampling_spec,
+        )
+    elif (
+        tuple(active_splits) != plan.splits
+        or max(lookbacks) != plan.factor_lookback
+        or target_spec != plan.target_spec
+        or sampling_spec != plan.sampling_spec
+    ):
+        raise ValueError("评价计划与当前阶段、因子回看、标签或采样配置不一致")
 
-    metrics = (*_METRICS, *(f"group_{group}_mean_target" for group in range(1, n_groups + 1)))
+    metrics = (
+        *_METRICS,
+        *(f"group_{group}_mean_target" for group in range(1, n_groups + 1)),
+        *sampling_spec["extra_ic_metrics"],
+    )
     if stage == "screen":
         selection_rules = tuple(selection_rules)
         _validate_selection_rules(selection_rules, metrics)
 
-    panel, calendar, bounds = _panel_scope(
-        daily_panel, trading_dates, active_splits, max(lookbacks), horizon,
-    )
-    target = _build_variable(panel, calendar, target_spec, "target")
-    split_rows = []
-    for split, start, end in bounds:
-        rows = target["date"].between(start, end)
-        if not rows.any():
-            raise ValueError(f"行情面板缺少研究区间内的信号日期：{split}")
-        split_rows.append((split, start, end, rows))
+    columns = _panel_columns(daily_panel, target_spec, "target")
+    dates = pd.to_datetime(daily_panel["date"], errors="coerce").dt.normalize()
+    if daily_panel.empty or dates.isna().any():
+        raise ValueError("行情面板必须非空且日期有效")
+    if dates.min() > plan.read_start or dates.max() < plan.factor_end:
+        raise ValueError(f"行情数据缺少所需的日期覆盖：{plan.read_start.date()} ~ {plan.factor_end.date()}")
+
+    signals = bind_coverage(plan, dates.unique())
+    eligible = signals.loc[signals["status"].eq("eligible")]
+    for split, *_ in active_splits:
+        if not eligible["split"].eq(split).any():
+            reasons = signals.loc[signals["split"].eq(split), "status"].value_counts().to_dict()
+            raise ValueError(f"研究区间没有可评价信号：{split}，排除原因：{reasons}")
+
+    target_panel = daily_panel.loc[dates.between(plan.read_start, plan.read_end), columns]
+    labels = target_spec["function"](target_panel, eligible, **target_spec["params"])
+    target = _normalize_values(labels, "target")
+    if "target_status" in labels:
+        target["target_status"] = labels["target_status"].reset_index(drop=True)
+
+    # The price buffer for labels is never passed to a factor callback.
+    factor_rows = dates.between(plan.factor_start, plan.factor_end)
+    panel = daily_panel if factor_rows.all() else daily_panel.loc[factor_rows]
 
     results = {}
+    coverage = []
     for name in names:
-        factor = build_factor_data(panel, calendar, factor_specs[name])
-        for split, start, end, rows in split_rows:
+        factor = build_factor_data(panel, plan.factor_calendar, factor_specs[name])
+        for split, periods in eligible.groupby("split", sort=False):
+            signal_dates = periods["signal_date"]
+            factor_split = factor.loc[factor["date"].isin(signal_dates)]
+            labels_split = target.loc[target["date"].isin(signal_dates)]
+            aligned = factor_split[_KEYS].merge(labels_split, on=_KEYS, how="left", validate="one_to_one")
+            finite = np.isfinite(aligned["target"])
+            aligned["target"] = aligned["target"].where(finite)
+            if "target_status" in aligned:
+                reasons = aligned["target_status"].astype("string").fillna("missing_target")
+            else:
+                reasons = pd.Series("missing_target", index=aligned.index, dtype="string")
+            reasons = reasons.where(~finite, "ok")
+            reasons = reasons.mask(~finite & reasons.eq("ok"), "invalid_target")
+            count = reasons.loc[np.isfinite(factor_split["factor"].to_numpy())].value_counts().sort_index()
+            coverage.extend(
+                {"factor": name, "split": split, "target_status": status, "n_rows": n_rows}
+                for status, n_rows in count.items()
+            )
             outputs = _evaluate_split(
-                factor.loc[rows], target.loc[rows], name, split, start, end, n_groups, min_stocks,
+                factor_split, aligned, name, split, signal_dates.min(), signal_dates.max(),
+                n_groups, min_stocks, sampling_spec,
             )
             for key, frame in outputs.items():
                 results.setdefault(key, []).append(frame)
 
     combined = {key: pd.concat(frames, ignore_index=True) for key, frames in results.items()}
+    combined["signals"] = signals
+    combined["target_coverage"] = pd.DataFrame(coverage, columns=["factor", "split", "target_status", "n_rows"])
+    if "next_signal_date" in eligible:
+        combined["monthly_schedule"] = eligible.assign(is_complete=True)[
+            ["signal_date", "execution_date", "next_signal_date", "next_execution_date", "is_complete", "split"]
+        ]
     if stage == "screen":
         combined["selection_report"] = _selection_report(
             combined["factor_evaluation"], selection_rules, metrics,

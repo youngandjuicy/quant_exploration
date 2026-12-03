@@ -32,7 +32,8 @@ class TestExperimentCLI(unittest.TestCase):
             "date": self.dates, "code": "sh.600000", "open": 10.0, "close": 10.0,
             "tradestatus": 1, "isST": 0, "target_only": 42,
         }).to_parquet(panel_path, index=False)
-        self.settings = config.load_experiment_config()
+        self.config_loader = config.load_experiment_config
+        self.settings = self.config_loader()
         self.settings.update(
             panel_path=panel_path,
             calendar_path=calendar_path,
@@ -53,15 +54,24 @@ class TestExperimentCLI(unittest.TestCase):
             "other": {**momentum, "params": {"window": 1}, "lookback": 1},
         }
         self.settings["target_spec"].update(
-            function=_unexpected_target, horizon=2, params={"horizon": 2}, required_columns=["target_only"],
+            function=_unexpected_target, params={"horizon": 2}, required_columns=["target_only"],
         )
         for attribute, value in (
             ("RESULTS_ROOT", self.experiment_dir.parent),
-            ("load_experiment_config", lambda: self.settings),
+            ("load_experiment_config", self.load_settings),
         ):
             patcher = patch.object(config, attribute, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def load_settings(self, *, factors=None, target=None, sampling=None):
+        selected = self.config_loader(target=target, sampling=sampling)
+        settings = {**self.settings, "sampling_spec": selected["sampling_spec"]}
+        if target == "monthly_open_to_open_return":
+            settings["target_spec"] = selected["target_spec"]
+        if factors is not None:
+            settings["factor_specs"] = {name: settings["factor_specs"][name] for name in factors}
+        return settings
 
     def cli(self, *arguments):
         stdout = io.StringIO()
@@ -94,10 +104,11 @@ class TestExperimentCLI(unittest.TestCase):
 
     def test_screen_loads_only_discovery_validation_and_saves_pending_artifacts(self):
         call = self.screen()
-        panel, calendar = call.args
+        panel = call.args[0]
+        plan = call.kwargs["plan"]
         self.assertEqual(panel["date"].min(), self.dates[0])
         self.assertEqual(panel["date"].max(), self.dates[9])
-        self.assertEqual(calendar.max(), self.dates[9])
+        self.assertEqual(plan.factor_end, self.dates[9])
         self.assertEqual([entry[0] for entry in call.kwargs["splits"]], ["Discovery", "Validation"])
         self.assertEqual(call.kwargs["stage"], "screen")
         self.assertIs(call.kwargs["target_spec"], self.settings["target_spec"])
@@ -136,6 +147,42 @@ class TestExperimentCLI(unittest.TestCase):
             json.dumps(altered_lock), encoding="utf-8",
         )
         self.error("invalid or has been edited", "--mode", "backtest")
+
+    def test_monthly_screen_binds_sampling_target_and_candidates_independently(self):
+        options = ("--sampling", "monthly", "--target", "forward_5d", "--factors", "momentum")
+        report = pd.DataFrame({"factor": ["momentum"], "proposed": [False]})
+        with patch("quant.main.load_research_data", return_value=(pd.DataFrame(), self.dates, None)) as load, \
+             patch("quant.main.run_factor_evaluation", return_value={
+                 "factor_evaluation": pd.DataFrame({"mean_ic": [0.1]}),
+                 "selection_report": report,
+                 "monthly_rank_ic": pd.DataFrame({"rank_ic": [0.1]}),
+             }) as evaluate:
+            self.cli("--mode", "evaluate", "--stage", "screen", *options)
+        self.assertEqual(load.call_args.kwargs["sampling_spec"]["name"], "monthly")
+        self.assertEqual(evaluate.call_args.kwargs["sampling_spec"]["name"], "monthly")
+        self.assertEqual(evaluate.call_args.kwargs["target_spec"]["name"], "forward_5d")
+        self.assertIn("target_only", load.call_args.kwargs["required_columns"])
+        snapshot = self.json_result("screen", "experiment_config")
+        self.assertEqual(snapshot["schema_version"], 2)
+        self.assertEqual(snapshot["sampling_spec"]["name"], "monthly")
+        self.assertEqual(snapshot["target_spec"]["name"], "forward_5d")
+        self.assertEqual(snapshot["target_spec"]["params"], {"horizon": 2})
+        self.assertEqual(list(snapshot["factor_specs"]), ["momentum"])
+        self.assertTrue((self.experiment_dir / "screen" / "monthly_rank_ic.csv").is_file())
+
+        lock = ("--mode", "evaluate", "--stage", "lock", "--select", "momentum")
+        self.error("differ from Screen", *lock, "--sampling", "daily", "--target", "forward_5d", "--factors", "momentum")
+        self.error(
+            "differ from Screen", *lock, "--sampling", "monthly", "--target", "monthly_open_to_open_return",
+            "--factors", "momentum",
+        )
+        self.error("differ from Screen", *lock, "--sampling", "monthly", "--target", "forward_5d")
+        self.cli(*lock, *options)
+        self.assertEqual(self.json_result("screen", "selected_factors")["status"], "locked")
+        self.error(
+            "differ from Screen", "--mode", "evaluate", "--stage", "finalize", "--sampling", "daily",
+            "--target", "forward_5d", "--factors", "momentum",
+        )
 
     def test_backtest_uses_live_panel_and_never_calls_evaluation_or_target(self):
         self.screen()
@@ -221,6 +268,13 @@ class TestExperimentCLI(unittest.TestCase):
         self.error("--stage is required", "--mode", "evaluate")
         self.error("--stage is required", "--mode", "backtest", "--stage", "screen")
         self.error("--select requires", "--mode", "evaluate", "--stage", "screen", "--select", "other")
+
+    def test_cli_rejects_incompatible_target_sampling_pair(self):
+        self.error(
+            "monthly_open_to_open_return", "--mode", "evaluate", "--stage", "screen",
+            "--target", "monthly_open_to_open_return", "--sampling", "daily",
+        )
+        self.assertFalse(self.experiment_dir.exists())
 
 
 if __name__ == "__main__":

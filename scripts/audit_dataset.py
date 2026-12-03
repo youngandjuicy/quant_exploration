@@ -93,6 +93,7 @@ def load_expected_date_range():
         research_end=config.RESEARCH_END_DATE,
         lookback=config.PANEL_LOOKBACK,
         forward_horizon=config.PANEL_FORWARD_HORIZON,
+        settings=config.load_experiment_config(),
     )
 
 

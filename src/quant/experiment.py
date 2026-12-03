@@ -23,14 +23,16 @@ def _digest(data):
     return hashlib.sha256(document.encode("utf-8")).hexdigest()
 
 
-def _describe_spec(spec):
-    function = spec["function"]
+def _describe_callback(function):
     source = inspect.getsourcefile(function)
     return {
-        **{key: value for key, value in spec.items() if key != "function"},
-        "function": f"{function.__module__}.{function.__qualname__}",
+        "name": f"{function.__module__}.{function.__qualname__}",
         "source_sha256": hashlib.sha256(Path(source).read_bytes()).hexdigest() if source else None,
     }
+
+
+def _describe_spec(spec):
+    return {key: _describe_callback(value) if callable(value) else value for key, value in spec.items()}
 
 
 def experiment_snapshot(experiment_name, settings):
@@ -42,18 +44,19 @@ def experiment_snapshot(experiment_name, settings):
         inputs[key] = {"path": str(path), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
 
     package = Path(__file__).parent
-    sources = [package / "data" / "calendar.py"]
+    sources = [package / path for path in ("config.py", "main.py", "experiment.py", "data/calendar.py")]
     for name in ("research", "portfolio"):
         sources.extend(sorted((package / name).glob("*.py")))
 
     snapshot = {
-        "schema_version": 1,
+        "schema_version": 2,
         "experiment_name": experiment_name,
         "inputs": inputs,
         "factor_specs": {
             name: _describe_spec(spec) for name, spec in settings["factor_specs"].items()
         },
         "target_spec": _describe_spec(settings["target_spec"]),
+        "sampling_spec": _describe_spec(settings["sampling_spec"]),
         "splits": settings["splits"],
         "n_groups": settings["n_groups"],
         "min_stocks": settings["min_stocks"],

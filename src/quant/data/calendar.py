@@ -107,20 +107,50 @@ def _research_bounds(research_start, research_end):
     return start, end
 
 
-def _resolve_windows(lookback, forward_horizon):
+def _resolve_windows(lookback, forward_horizon, settings=None):
+    if (lookback is not None and lookback < 0) or (forward_horizon is not None and forward_horizon < 0):
+        raise ValueError("窗口长度不能为负数")
     frequency = None
-    if lookback is None or forward_horizon is None:
+    if settings is not None:
+        factor_lookback = max(spec["lookback"] for spec in settings["factor_specs"].values())
+        lookback = max(lookback or 0, factor_lookback, settings["target_spec"].get("lookback", 0))
+        forward_horizon = forward_horizon or 0
+        frequency = settings["backtest"]["frequency"]
+    elif lookback is None or forward_horizon is None:
         settings = config.load_experiment_config()
         if lookback is None:
             lookback = max(spec["lookback"] for spec in settings["factor_specs"].values())
         if forward_horizon is None:
-            forward_horizon = settings["target_spec"]["horizon"]
+            forward_horizon = settings["target_spec"]["params"].get("horizon", 0)
             frequency = settings["backtest"]["frequency"]
-            if frequency not in {"weekly", "monthly"}:
-                raise ValueError("frequency 必须是 weekly 或 monthly")
-    if lookback < 0 or forward_horizon < 0:
-        raise ValueError("窗口长度不能为负数")
+    if frequency is not None and frequency not in {"weekly", "monthly"}:
+        raise ValueError("frequency 必须是 weekly 或 monthly")
     return lookback, forward_horizon, frequency
+
+
+def _target_data_range(trading_dates, start, end, lookback, settings):
+    from ..research.planning import build_evaluation_plan
+
+    splits = []
+    for name, split_start, split_end, allow_buffer in settings["splits"]:
+        left = max(start, pd.Timestamp(split_start))
+        right = min(end, pd.Timestamp(split_end))
+        if left <= right:
+            splits.append((name, left, right, allow_buffer))
+    if not splits:
+        raise ValueError("行情构建区间与配置的研究分段没有交集")
+
+    plan = build_evaluation_plan(
+        trading_dates, splits, lookback=lookback,
+        target_spec=settings["target_spec"], sampling_spec=settings["sampling_spec"],
+    )
+    unresolved = plan.signals.loc[plan.signals["status"].isin(["calendar_tail", "calendar_gap"])]
+    if not unresolved.empty:
+        signal = unresolved["signal_date"].max()
+        raise CalendarCoverageError(
+            f"交易日历无法确定 {settings['target_spec']['name']} 在 {signal.date()} 信号的完整收益端点"
+        )
+    return plan.read_start, plan.read_end
 
 
 def get_required_data_range(
@@ -129,6 +159,8 @@ def get_required_data_range(
     research_end,
     lookback=20,
     forward_horizon=5,
+    *,
+    settings=None,
 ):
     """
     根据研究区间、因子窗口和预测窗口，
@@ -136,10 +168,11 @@ def get_required_data_range(
 
     lookback=None 使用已配置因子的最大回看窗口。
     forward_horizon=None 同时覆盖已配置标签窗口和最后一笔调仓退出。
+    提供 settings 时，合并所选因子、标签端点和回测退出；窗口参数作为最低缓冲。
     """
 
     start, end = _research_bounds(research_start, research_end)
-    lookback, forward_horizon, frequency = _resolve_windows(lookback, forward_horizon)
+    lookback, forward_horizon, frequency = _resolve_windows(lookback, forward_horizon, settings)
 
     trading_dates = get_trading_dates(calendar_df)
     calendar_start = calendar_df["date"].min()
@@ -189,14 +222,18 @@ def get_required_data_range(
         else last_date
     )
 
+    if settings is not None:
+        target_start, target_end = _target_data_range(trading_dates, start, end, lookback, settings)
+        data_start = min(data_start, target_start)
+        data_end = max(data_end, target_end)
+
     if frequency is not None:
-        schedule = build_rebalance_schedule(
-            trading_dates, frequency=frequency,
-            start_date=start, end_date=end,
-        )
+        schedule = build_rebalance_schedule(trading_dates, frequency=frequency)
+        schedule = schedule.loc[schedule["signal_date"].between(start, end)]
         if not schedule["is_complete"].all():
             raise CalendarCoverageError("交易日历缺少最后一笔完整持有期的退出日期")
-        data_end = max(data_end, schedule["next_execution_date"].iloc[-1])
+        if not schedule.empty:
+            data_end = max(data_end, schedule["next_execution_date"].iloc[-1])
 
     return {
         "research_first_trading_date": first_date.strftime("%Y-%m-%d"),
@@ -215,10 +252,12 @@ def _format_ranges(ranges):
     return "、".join(f"{start} 至 {end}" for start, end in ranges)
 
 
-def _daily_calendar_range(calendar, start, end, lookback, forward_horizon):
+def _daily_calendar_range(calendar, start, end, lookback, forward_horizon, settings):
     if missing := _calendar_gaps(calendar, start, end):
         raise CalendarCoverageError(f"交易日历在研究区间内缺少自然日：{_format_ranges(missing)}")
-    result = get_required_data_range(calendar, start, end, lookback=lookback, forward_horizon=forward_horizon)
+    result = get_required_data_range(
+        calendar, start, end, lookback=lookback, forward_horizon=forward_horizon, settings=settings,
+    )
     first = min(start, pd.Timestamp(result["data_start_date"]))
     last = max(end, pd.Timestamp(result["data_end_date"]))
     if missing := _calendar_gaps(calendar, first, last):
@@ -241,10 +280,11 @@ def _write_calendar(calendar, path):
 
 def ensure_trading_calendar(
     start_date, end_date, *, calendar_path=None, dry_run=False, lookback=None, forward_horizon=None,
+    settings=None,
 ):
     """Return a validated calendar and exact market data range, extending if needed."""
     start, end = _research_bounds(start_date, end_date)
-    back, ahead, frequency = _resolve_windows(lookback, forward_horizon)
+    back, ahead, frequency = _resolve_windows(lookback, forward_horizon, settings)
     path = Path(config.CALENDAR_PATH if calendar_path is None else calendar_path)
     if path.exists():
         calendar = clean_trade_calendar(pd.read_csv(path, dtype=str, keep_default_na=False))
@@ -252,11 +292,15 @@ def ensure_trading_calendar(
         calendar = pd.DataFrame({"date": pd.DatetimeIndex([]), "is_trading_day": pd.Series(dtype="Int64")})
 
     try:
-        return calendar, _daily_calendar_range(calendar, start, end, lookback, forward_horizon)
+        return calendar, _daily_calendar_range(calendar, start, end, lookback, forward_horizon, settings)
     except CalendarCoverageError as exc:
         # The request is in civil days. The exact windows are recalculated in market sessions.
         left_days = 2 * back + 14 if back else 0
-        right_days = max(2 * ahead + 14 if ahead else 0, {"weekly": 21, "monthly": 70}.get(frequency, 0))
+        target_pad = 0
+        if settings is not None:
+            target = settings["target_spec"]
+            target_pad = max(target.get("calendar_buffer_days", 0), 2 * target["params"].get("horizon", 0) + 14)
+        right_days = max(2 * ahead + 14 if ahead else 0, target_pad, {"weekly": 21, "monthly": 70}.get(frequency, 0))
         low = start - pd.Timedelta(days=left_days)
         high = end + pd.Timedelta(days=right_days)
         missing = _calendar_gaps(calendar, low, high)
@@ -296,6 +340,6 @@ def ensure_trading_calendar(
     )
     if combined["date"].duplicated().any() or not combined["date"].is_monotonic_increasing:
         raise CalendarCoverageError("合并后的交易日历日期重复或顺序异常")
-    result = _daily_calendar_range(combined, start, end, lookback, forward_horizon)
+    result = _daily_calendar_range(combined, start, end, lookback, forward_horizon, settings)
     _write_calendar(combined, path)
     return combined, result

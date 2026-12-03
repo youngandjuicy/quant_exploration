@@ -16,7 +16,10 @@ from .experiment import (
     validate_name,
 )
 from .portfolio.backtest import run_backtests
+from .research.labels import TARGET_SPECS
 from .research.pipeline import build_factor_data, get_stage_splits, run_factor_evaluation
+from .research.planning import build_evaluation_plan
+from .research.sampling import SAMPLING_SPECS
 
 
 _FINAL_TEST_NOTICE = (
@@ -27,22 +30,28 @@ _FINAL_TEST_NOTICE = (
 
 
 def load_research_data(
-    *, panel_path, calendar_path, splits, lookback, forward_horizon, required_columns,
-    limit_end=True,
+    *, panel_path, calendar_path, splits, lookback, required_columns,
+    target_spec=None, sampling_spec=None,
 ):
-    """Load only the requested columns and dates from prepared local files."""
+    """Read a prepared panel from a shared evaluation plan or backtest bounds."""
     raw_calendar = pd.read_csv(calendar_path, dtype=str, keep_default_na=False)
     calendar = clean_trade_calendar(raw_calendar)
     trading_dates = get_trading_dates(calendar)
-    required = get_required_data_range(
-        calendar, splits[0][1], splits[-1][2], lookback=lookback,
-        forward_horizon=forward_horizon,
-    )
-    start = pd.Timestamp(required["data_start_date"])
-    end = pd.Timestamp(required["data_end_date"])
-    filters = [("date", ">=", start)]
-    if limit_end:
-        filters.append(("date", "<=", end))
+    plan = None
+    if target_spec is None:
+        # The backtest validates its own execution and exit coverage.
+        required = get_required_data_range(calendar, splits[0][1], splits[-1][2], lookback=lookback, forward_horizon=0)
+        start = pd.Timestamp(required["data_start_date"])
+        end = pd.Timestamp(required["data_end_date"])
+        filters = [("date", ">=", start)]
+    else:
+        if calendar["date"].min() > splits[0][1] or calendar["date"].max() < splits[-1][2]:
+            raise ValueError("Prepared calendar must cover the complete study period.")
+        plan = build_evaluation_plan(
+            trading_dates, splits, lookback=lookback, target_spec=target_spec, sampling_spec=sampling_spec,
+        )
+        start, end = plan.read_start, plan.factor_end
+        filters = [("date", ">=", start), ("date", "<=", plan.read_end)]
 
     daily_panel = pd.read_parquet(
         panel_path,
@@ -55,9 +64,7 @@ def load_research_data(
     if daily_panel["date"].min() > start or daily_panel["date"].max() < end:
         raise ValueError(f"Prepared panel must cover {start.date()} through {end.date()}.")
 
-    if limit_end:
-        trading_dates = trading_dates[(trading_dates >= start) & (trading_dates <= end)]
-    return daily_panel, trading_dates
+    return daily_panel, trading_dates, plan
 
 
 def _save_tables(directory, tables):
@@ -69,15 +76,12 @@ def _save_tables(directory, tables):
 
 def _run(args):
     experiment_name = validate_name(args.experiment)
-    settings = config.load_experiment_config()
+    settings = config.load_experiment_config(factors=args.factors, target=args.target, sampling=args.sampling)
     factor_specs = settings["factor_specs"]
-    if not factor_specs:
-        raise ValueError("Configure at least one candidate factor.")
     for name in factor_specs:
         validate_name(name)
     if len({name.casefold() for name in factor_specs}) != len(factor_specs):
         raise ValueError("Factor names must be unique even on case-insensitive filesystems.")
-
     experiment_dir = config.RESULTS_ROOT / experiment_name
     screen_dir = experiment_dir / "screen"
     stage = args.stage if args.mode == "evaluate" else "backtest"
@@ -96,34 +100,33 @@ def _run(args):
         name: factor_specs[name] for name in selection["selected_factors"]
     }
     target = settings["target_spec"]
+    sampling = settings["sampling_spec"]
     required_columns = [col for spec in active_factors.values() for col in spec["required_columns"]]
     if args.mode == "evaluate":
         required_columns.extend(target["required_columns"])
     else:
         required_columns.extend(["open", "tradestatus"])
 
-    # Backtest exit coverage is checked against its own schedule by run_backtests.
-    forward_horizon = target["horizon"] if stage == "finalize" and data_splits[-1][3] else 0
     with stage_output(experiment_dir, stage) as output:
-        daily_panel, trading_dates = load_research_data(
+        daily_panel, trading_dates, plan = load_research_data(
             panel_path=settings["panel_path"], calendar_path=settings["calendar_path"],
             splits=data_splits, lookback=max(spec["lookback"] for spec in active_factors.values()),
-            forward_horizon=forward_horizon, required_columns=required_columns,
-            limit_end=args.mode == "evaluate",
+            required_columns=required_columns,
+            target_spec=target if args.mode == "evaluate" else None,
+            sampling_spec=sampling if args.mode == "evaluate" else None,
         )
         if args.mode == "evaluate":
             tables = run_factor_evaluation(
                 daily_panel, trading_dates, stage=stage, factor_specs=active_factors,
-                target_spec=target, splits=data_splits, n_groups=settings["n_groups"],
+                target_spec=target, sampling_spec=sampling, splits=data_splits, n_groups=settings["n_groups"],
                 min_stocks=settings["min_stocks"],
                 selection_rules=settings["selection_rules"] if stage == "screen" else (),
                 selected_factors=None if selection is None else selection["selected_factors"],
+                plan=plan,
             )
+            _save_tables(output, tables)
             if stage == "screen":
-                _save_tables(output, {name: tables[name] for name in ("factor_evaluation", "selection_report")})
                 save_screen_selection(output, snapshot, tables["selection_report"])
-            else:
-                _save_tables(output, tables)
         else:
             for name, factor_spec in active_factors.items():
                 factor_df = build_factor_data(daily_panel, trading_dates, factor_spec)
@@ -152,7 +155,10 @@ def main(argv=None):
     parser.add_argument("--mode", required=True, choices=("evaluate", "backtest"))
     parser.add_argument("--stage", choices=("screen", "lock", "finalize"))
     parser.add_argument("--select", nargs="+", metavar="FACTOR", help="Confirm specific Screen candidates")
-    parser.add_argument("--experiment", default=config.DEFAULT_EXPERIMENT_NAME)
+    parser.add_argument("--factors", nargs="+", metavar="FACTOR", help="Limit the experiment candidate list")
+    parser.add_argument("--target", choices=TARGET_SPECS, help=f"Default: {config.DEFAULT_TARGET}")
+    parser.add_argument("--sampling", choices=SAMPLING_SPECS, help=f"Default: {config.DEFAULT_SAMPLING}")
+    parser.add_argument("--experiment", required=True)
     args = parser.parse_args(argv)
     if (args.mode == "evaluate") != (args.stage is not None):
         parser.error("--stage is required for evaluate and unavailable for backtest")

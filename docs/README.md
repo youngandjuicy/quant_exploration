@@ -6,15 +6,7 @@ A-share quantitative research framework built with Python.
 
 项目采用模块化设计，将数据准备、因子研究和投资组合回测分离，既可以用于当前的因子实验，也可以作为后续复现量化研报、研究新因子和构建多因子策略的基础框架。
 
-当前内置实验以 **20 个市场交易日动量因子** 为示例：
-
-- 因子：过去 20 个市场交易日的价格动量。
-- 评价标签：未来 5 个市场交易日的收益。
-- 因子评价：Rank IC、分组收益、单调性和理论多空收益。
-- 组合回测：支持周频和月频调仓，默认采用周频。
-- 交易成本：默认买入和卖出各 10 bp。
-
-> 注意：20 日动量是当前框架的示例因子，不代表项目只能研究动量因子。更换因子和研究配置时，应尽量复用现有数据、评价和回测模块。
+内置因子包括 20 个市场交易日动量 `momentum` 和筹码收益 `holding_ret`。实验可分别指定因子、收益标签和信号采样方式。默认使用五交易日收益标签和日采样，输出 Rank IC、分组收益、单调性和理论多空收益。组合回测单独配置，默认周频调仓，买入和卖出各 10 bp。
 
 ---
 
@@ -23,7 +15,7 @@ A-share quantitative research framework built with Python.
 项目包含三条主要工作流：
 
 1. Data Pipeline：获取行情数据，管理缓存，构建标准化日线面板。
-2. Research Pipeline：构造因子和收益标签，评价因子的横截面预测能力。
+2. Research Pipeline：组合 Factor、Target 和 Sampling，规划信号及收益端点，从本地面板取得数据并评价横截面预测能力。
 3. Portfolio Backtest：根据因子构建投资组合，计算实际持有期收益和交易成本。
 
 整体数据流如下：
@@ -139,7 +131,8 @@ quant_exploration/
 ├── tests/
 │
 ├── pyproject.toml
-└── README.md
+└── docs/
+    └── README.md
 ```
 
 ## 3.1 主要数据文件
@@ -190,10 +183,10 @@ python scripts/download_metadata.py
 
 ## 4.2 数据构建预检查
 
-执行：
+用与研究相同的因子、标签和采样检查数据。
 
 ```powershell
-python scripts/build_daily_panel.py --dry-run
+python scripts/build_daily_panel.py --dry-run --factors momentum --target forward_5d --sampling monthly
 ```
 
 该模式不执行行情下载，主要检查：
@@ -204,8 +197,9 @@ python scripts/build_daily_panel.py --dry-run
 - 每只股票的行情缓存覆盖情况。
 - 尚未覆盖的日期区间。
 - 预计需要产生的下载请求数量。
+- 现有 Daily Panel 的日期和字段能否满足构建范围。
 
-如果本地交易日历覆盖不足，会报告需要补充的日期范围。
+如果本地交易日历覆盖不足，会报告需要补充的日期范围。日历、面板和缓存的覆盖检查分别报告。
 
 ## 4.3 正式构建
 
@@ -270,7 +264,9 @@ OUT_i \geq ResearchStart
 - 未来收益标签需要未来行情。
 - 组合回测需要实际执行日和退出日的行情。
 
-`PANEL_LOOKBACK` 和 `PANEL_FORWARD_HORIZON` 为 `None` 时，数据构建会根据实验配置推导最大行情缓冲需求。
+数据构建根据所选因子的最大回看计算起点，根据 Target 在 Sampling 信号上的端点规划计算标签终点，再取标签终点与独立回测退出日中的较晚日期。`PANEL_LOOKBACK` 和 `PANEL_FORWARD_HORIZON` 可设定正式构建的最小缓冲，设为 `None` 时由所选方案自动推导。计划所需行情字段取自因子、标签与回测字段的并集。
+
+研究阶段使用同一套端点规划在本地面板读取所需行情。Screen 只规划 Discovery 和 Validation，两个分段的标签退出日必须在本段内。Final Test 可由 `allow_future_buffer` 启用期后行情。自然形成的尾部不足、缺失的全市场行情日和股票级成交失败有独立的检查结果。
 
 ## 4.6 缓存机制
 
@@ -331,18 +327,40 @@ src/quant/main.py
 src/quant/experiment.py
 ```
 
-项目采用四阶段工作流：
+Screen 和 Lock 确定候选名单。锁定后可以独立运行 Finalize 和 Backtest。
 
 ```text
-Screen → Lock → Finalize → Backtest
+Screen → Lock → Finalize
+              └→ Backtest
 ```
+
+### Factor、Target 和 Sampling
+
+| 组件 | 职责 | 内置选项 |
+|---|---|---|
+| Factor | 使用历史行情计算每只股票的值，输出 `date, code, factor` | `momentum`、`holding_ret` |
+| Target | 根据信号日、市场日历与行情确定收益端点，输出 `date, code, target` | `forward_5d`、`monthly_open_to_open_return` |
+| Sampling | 从市场日历选择进入横截面评价的信号日 | `daily` 选择每个交易日，`monthly` 选择每月最后一个交易日 |
+
+两个内置因子都适用下面的兼容规则。
+
+| Target | `daily` | `monthly` |
+|---|---|---|
+| `forward_5d` | 支持 | 支持 |
+| `monthly_open_to_open_return` | 组合校验会拒绝 | 支持 |
+
+`forward_5d` 使用信号后第一个市场交易日的开盘价和第五个市场交易日的收盘价。`monthly_open_to_open_return` 从月末信号的下一个交易日开盘持有到下一次月末信号后的开盘。买卖端点的日期、正常交易状态和价格均须有效。月末采样配五日标签时，持有端点依然由五交易日标签确定。
+
+规划先按 Sampling 生成信号，再调用 Target 规划买入和退出日，校验分段与覆盖，按范围读取 Daily Panel。因子和标签通过 `date, code` 对齐。分组只使用当日因子，标签缺失的股票保留分组归属，有效标签进入组收益统计。
 
 ## 5.1 Screen：候选因子评价
 
-运行：
+以下命令分别创建三种独立的评价实验。
 
 ```powershell
-python -m quant.main --experiment paper_v1 --mode evaluate --stage screen
+python -m quant.main --experiment momentum_daily_v2 --mode evaluate --stage screen --factors momentum --target forward_5d --sampling daily
+python -m quant.main --experiment momentum_monthly_5d_demo_v2 --mode evaluate --stage screen --factors momentum --target forward_5d --sampling monthly
+python -m quant.main --experiment holding_ret_monthly_v2 --mode evaluate --stage screen --factors holding_ret --target monthly_open_to_open_return --sampling monthly
 ```
 
 主要功能：
@@ -356,9 +374,12 @@ python -m quant.main --experiment paper_v1 --mode evaluate --stage screen
 输出包括：
 
 ```text
-results/paper_v1/screen/
+results/momentum_monthly_5d_demo_v2/screen/
 ├── factor_evaluation.csv
 ├── selection_report.csv
+├── signals.csv
+├── target_coverage.csv
+├── monthly_rank_ic.csv
 ├── selected_factors.json
 └── experiment_config.json
 ```
@@ -367,6 +388,9 @@ results/paper_v1/screen/
 
 - `factor_evaluation.csv`：候选因子的评价结果。
 - `selection_report.csv`：筛选规则及其检查结果。
+- `signals.csv` 记录信号及收益端点、分段越界、市场行情缺口和尾部覆盖不足。
+- `target_coverage.csv` 按分段和因子统计目标有效性，区分缺失个股行情、停牌状态和无效价格。
+- `daily_rank_ic.csv` 或 `monthly_rank_ic.csv` 记录逐信号横截面 IC。分组和理论多空明细同样按采样方式命名。
 - `selected_factors.json`：待确认的候选名单。
 - `experiment_config.json`：实验配置快照。
 
@@ -378,10 +402,10 @@ Screen 阶段只使用 Discovery 和 Validation，不将 Final Test 作为因子
 
 Screen 完成后，需要人工确认入选因子。
 
-例如：
+后续阶段使用 Screen 相同的实验名、候选因子、标签和采样。`--select` 指定本次要锁定的候选因子。
 
 ```powershell
-python -m quant.main --experiment paper_v1 --mode evaluate --stage lock --select momentum
+python -m quant.main --experiment momentum_monthly_5d_demo_v2 --mode evaluate --stage lock --factors momentum --target forward_5d --sampling monthly --select momentum
 ```
 
 Lock 的作用是：
@@ -399,7 +423,7 @@ Lock 的作用是：
 运行：
 
 ```powershell
-python -m quant.main --experiment paper_v1 --mode evaluate --stage finalize
+python -m quant.main --experiment momentum_monthly_5d_demo_v2 --mode evaluate --stage finalize --factors momentum --target forward_5d --sampling monthly
 ```
 
 Finalize 只评价 Lock 阶段确认的因子。
@@ -412,7 +436,7 @@ Finalize 只评价 Lock 阶段确认的因子。
 
 主要指标包括：
 
-- 每日 Rank IC。
+- 每个采样信号日的 Rank IC。
 - 分组收益。
 - 分组收益单调性。
 - 理论多空收益。
@@ -429,12 +453,12 @@ Final Test 是样本外检验区间。运行并查看其结果后，应将该区
 运行：
 
 ```powershell
-python -m quant.main --experiment paper_v1 --mode backtest
+python -m quant.main --experiment momentum_monthly_5d_demo_v2 --mode backtest --factors momentum --target forward_5d --sampling monthly
 ```
 
 Backtest 使用与 Finalize 相同的锁定名单，但独立构建投资组合。
 
-它不依赖前瞻收益标签，而是直接使用因子和实际调仓计划计算持有期收益。
+命令中的 Factor、Target 和 Sampling 用于校验原实验快照。持有期收益直接使用因子和实际调仓计划，调仓频率及成本来自独立的 `backtest` 配置。
 
 回测覆盖三个独立分段：
 
@@ -447,7 +471,7 @@ Backtest 使用与 Finalize 相同的锁定名单，但独立构建投资组合�
 主要输出：
 
 ```text
-results/paper_v1/backtest/
+results/momentum_monthly_5d_demo_v2/backtest/
 ├── experiment_config.json
 ├── selected_factors.json
 └── momentum/
@@ -472,20 +496,18 @@ Mom_{20,t}=
 
 其中 \(t-20\) 表示 20 个市场交易日前，而不是该股票自身向前数 20 条有效行情记录。
 
-未来收益标签：
+五日收益标签 `forward_5d` 使用下一个市场交易日的开盘价和第五个市场交易日的收盘价。
 
 \[
 R_{t,t+5}=
 \frac{Close_{t+5}}{Open_{t+1}}-1
 \]
 
-表示信号日之后的下一个交易日开盘买入，在第五个市场交易日收盘时计算收益。
-
-因子评价使用市场交易日精确定位端点。
+月度标签 `monthly_open_to_open_return` 使用月末信号后的首个市场交易日开盘价和下一次月末信号后的首个市场交易日开盘价。它要求月末采样。
 
 ## 6.2 Rank IC
 
-每个交易日单独计算股票横截面上的 Spearman 秩相关系数：
+每个采样信号日单独计算股票横截面上的 Spearman 秩相关系数。
 
 \[
 RankIC_t=
@@ -495,16 +517,18 @@ Corr_{\text{Spearman}}
 
 它衡量因子对未来股票收益排序的预测能力。
 
-每日 Rank IC 再用于计算各分段的统计指标。
+汇总按 Sampling 定义计算。日采样保留原 ICIR 口径。月采样用样本标准差计算 ICIR 并乘以 `sqrt(12)` 年化，同时输出普通单样本均值 T 值与一阶自相关。自相关只配对相邻且均有有效 IC 的月份。IC 胜率是有效信号期中 IC 大于零的比例。月采样汇总中原名 `n_*_days` 的字段以月度信号期计数。
+
+日采样的五日收益标签存在持有期重叠，相邻 IC 观测可能具有相关性。统计量保留既有定义，本项目未对重叠持有期作推断修正。
 
 ## 6.3 分组收益
 
-每个交易日根据因子值将股票分为十个等数量组。
+每个采样信号日按因子值划分为默认十个等数量组。
 
 - Group 1：因子值最低。
 - Group 10：因子值最高。
 
-分组收益基于未来收益标签计算。
+组收益对有效标签等权平均。理论多空收益为最高组减最低组。
 
 同时计算分组收益的单调性，用于观察因子值与未来收益之间是否存在稳定的排序关系。
 
@@ -584,7 +608,7 @@ src/quant/config.py
 - 频率与复权方式。
 - 研究区间。
 - 数据缓冲参数。
-- 实验因子与收益标签。
+- 实验因子、收益标签与采样方式。
 - Discovery、Validation、Final Test 分段。
 - 因子筛选规则。
 - 分组数量和最小股票数量。
@@ -605,18 +629,25 @@ PANEL_FORWARD_HORIZON
 
 如果研报的因子回看期限、收益期限或调仓周期不同，需要保证数据构建范围覆盖所有相关需求。
 
+### 注册研究组件
+
+- **新增 Factor**。在研究模块中实现 `function(daily_panel, trading_dates, **params)`，返回唯一的 `date, code, factor`。在 `config.load_experiment_config()` 的 `factor_registry` 中登记 `function`、`params`、市场交易日 `lookback` 和 `required_columns`。因子值须只依赖截至该信号日可得的行情。
+- **新增 Target**。在 `quant.research.labels.TARGET_SPECS` 中登记 `function`、`endpoints`、`params`、`required_columns` 和 `required_sampling`，并声明历史 `lookback`、预取日历的 `calendar_buffer_days`、`entry_price`、`exit_price` 与 `endpoint_policy`。`endpoints(trading_dates, signal_dates, **params)` 返回每个信号的 `signal_date, execution_date, next_execution_date`。`function(daily_panel, signals, **params)` 在计划允许的端点上产生 `date, code, target`，可用 `target_status` 附上股票级原因。
+- **新增 Sampling**。在 `quant.research.sampling.SAMPLING_SPECS` 中登记从完整交易日历选择候选日期的 `function`、`params`、`summarize_ic` 和 `extra_ic_metrics`。收益端点交给 Target，横截面统计沿用共用评价代码。
+
 ## 8.1 配置快照与实验复现
 
 每个实验都会保存配置快照。
 
 快照记录：
 
-- 有效实验参数。
+- 有效 `factor_specs`、`target_spec` 和 `sampling_spec`，各自含实现标识与参数。
+- 评价分组、分段、筛选规则及独立的回测配置。
 - 输入文件路径和文件属性。
 - 相关源码摘要。
 - 依赖版本。
 
-同名实验继续执行时，会检查原有快照。
+同名实验继续执行时，会检查原有快照。旧目录保留，新配置结构下请创建新实验名。
 
 如果输入文件或配置发生变化，程序会拒绝继续使用原实验。
 
@@ -642,7 +673,11 @@ PANEL_FORWARD_HORIZON
 | `quant.data.panel` | 日线面板标准化与质量检查 |
 | `quant.data.pipeline` | 缓存预检、行情下载和 Parquet 构建 |
 | `quant.research.factors` | 因子计算 |
-| `quant.research.labels` | 前瞻收益标签计算 |
+| `quant.research.chip_distribution` | 筹码收益因子 |
+| `quant.research.labels` | Target 注册、收益端点与股票标签 |
+| `quant.research.monthly` | 月度开盘至开盘标签的端点规划 |
+| `quant.research.sampling` | Sampling 注册与信号日选择 |
+| `quant.research.planning` | 统一规划回看、收益端点、分段与覆盖需求 |
 | `quant.research.grouping` | 横截面分组 |
 | `quant.research.evaluation` | Rank IC、分组收益和理论多空评价 |
 | `quant.research.pipeline` | 分段因子评价和筛选报告 |
@@ -751,25 +786,25 @@ python scripts/audit_dataset.py
 完成数据准备后，创建新实验：
 
 ```powershell
-python -m quant.main --experiment paper_v1 --mode evaluate --stage screen
+python -m quant.main --experiment paper_daily_v2 --mode evaluate --stage screen --factors momentum --target forward_5d --sampling daily
 ```
 
 查看 Screen 结果，人工确认入选因子：
 
 ```powershell
-python -m quant.main --experiment paper_v1 --mode evaluate --stage lock --select momentum
+python -m quant.main --experiment paper_daily_v2 --mode evaluate --stage lock --factors momentum --target forward_5d --sampling daily --select momentum
 ```
 
 执行正式评价：
 
 ```powershell
-python -m quant.main --experiment paper_v1 --mode evaluate --stage finalize
+python -m quant.main --experiment paper_daily_v2 --mode evaluate --stage finalize --factors momentum --target forward_5d --sampling daily
 ```
 
 最后执行组合回测：
 
 ```powershell
-python -m quant.main --experiment paper_v1 --mode backtest
+python -m quant.main --experiment paper_daily_v2 --mode backtest --factors momentum --target forward_5d --sampling daily
 ```
 
 整个过程遵循：

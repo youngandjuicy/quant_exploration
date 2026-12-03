@@ -58,7 +58,6 @@ TEST_END_DATE = "2025-12-31"
 # 因子参数
 MOMENTUM_WINDOW = 20
 CHIP_LOOKBACK = 250
-FORWARD_HORIZON = 5
 
 # 沪深 A 股
 A_SHARE_CODE_PREFIXES = (
@@ -67,39 +66,53 @@ A_SHARE_CODE_PREFIXES = (
     "sz.30",
 )
 
-DEFAULT_EXPERIMENT_NAME = "momentum_v1"
+DEFAULT_TARGET = "forward_5d"
+DEFAULT_SAMPLING = "daily"
 
 
-def load_experiment_config():
-    """Return the current experiment definition and its callable specifications."""
+def load_experiment_config(*, factors=None, target=None, sampling=None):
+    """Resolve the selected factors, target and sampling independently."""
     from .research.chip_distribution import compute_holding_ret
     from .research.factors import compute_momentum
-    from .research.labels import compute_forward_return
+    from .research.labels import TARGET_SPECS
+    from .research.sampling import SAMPLING_SPECS
+
+    factor_registry = {
+        "momentum": {
+            "function": compute_momentum,
+            "params": {"window": MOMENTUM_WINDOW},
+            "lookback": MOMENTUM_WINDOW,
+            "required_columns": ["close", "tradestatus", "isST"],
+        },
+        "holding_ret": {
+            "function": compute_holding_ret,
+            "params": {"window": CHIP_LOOKBACK},
+            "lookback": CHIP_LOOKBACK,
+            "required_columns": ["volume", "amount", "turn", "tradestatus", "isST"],
+        },
+    }
+    names = list(factor_registry if factors is None else factors)
+    if not names or len(set(names)) != len(names) or not set(names).issubset(factor_registry):
+        raise ValueError(f"Choose unique configured factors: {', '.join(factor_registry)}")
+
+    target_name = DEFAULT_TARGET if target is None else target
+    sampling_name = DEFAULT_SAMPLING if sampling is None else sampling
+    if target_name not in TARGET_SPECS:
+        raise ValueError(f"Unknown target: {target_name!r}. Choose from {', '.join(TARGET_SPECS)}.")
+    if sampling_name not in SAMPLING_SPECS:
+        raise ValueError(f"Unknown sampling: {sampling_name!r}. Choose from {', '.join(SAMPLING_SPECS)}.")
+    target_spec = TARGET_SPECS[target_name]
+    sampling_spec = SAMPLING_SPECS[sampling_name]
+    required_sampling = target_spec["required_sampling"]
+    if required_sampling is not None and sampling_name != required_sampling:
+        raise ValueError(f"Target {target_name!r} requires sampling {required_sampling!r}, got {sampling_name!r}.")
 
     return {
         "panel_path": PANEL_PATH,
         "calendar_path": CALENDAR_PATH,
-        "factor_specs": {
-            "momentum": {
-                "function": compute_momentum,
-                "params": {"window": MOMENTUM_WINDOW},
-                "lookback": MOMENTUM_WINDOW,
-                "required_columns": ["close", "tradestatus", "isST"],
-            },
-            "holding_ret": {
-                "function": compute_holding_ret,
-                "params": {"window": CHIP_LOOKBACK},
-                "lookback": CHIP_LOOKBACK,
-                "required_columns": ["volume", "amount", "turn", "tradestatus", "isST"],
-            },
-        },
-        "target_spec": {
-            "name": "forward_return",
-            "function": compute_forward_return,
-            "params": {"horizon": FORWARD_HORIZON},
-            "horizon": FORWARD_HORIZON,
-            "required_columns": ["open", "close", "tradestatus"],
-        },
+        "factor_specs": {name: factor_registry[name] for name in names},
+        "target_spec": {**target_spec, "params": target_spec["params"].copy()},
+        "sampling_spec": {**sampling_spec, "params": sampling_spec["params"].copy()},
         "splits": (
             ("Discovery", DISCOVERY_START_DATE, DISCOVERY_END_DATE, False),
             ("Validation", VALIDATION_START_DATE, VALIDATION_END_DATE, False),

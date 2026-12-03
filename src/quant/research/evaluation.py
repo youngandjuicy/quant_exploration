@@ -218,6 +218,32 @@ def summarize_rank_ic(daily_ic):
     }
 
 
+def summarize_monthly_rank_ic(monthly_ic):
+    """汇总月度 Rank IC，按实际相邻月份计算一阶自相关。"""
+    if "date" not in monthly_ic.columns:
+        raise ValueError("月度 IC 数据缺少 date 字段")
+    months = pd.DatetimeIndex(pd.to_datetime(monthly_ic["date"])).to_period("M")
+    if months.hasnans or months.has_duplicates:
+        raise ValueError("月度 IC 每个月必须有唯一且有效的日期")
+
+    summary = summarize_rank_ic(monthly_ic)
+    # Ordinary mean t-statistic uses the valid sample size and sample variance.
+    summary["ic_t_stat"] = summary["icir"] * np.sqrt(summary["n_valid_days"])
+    summary["icir"] *= np.sqrt(12)
+
+    values = pd.to_numeric(monthly_ic["rank_ic"], errors="coerce").to_numpy(dtype=np.float64)
+    current = pd.Series(values, index=months).where(np.isfinite(values))
+    previous = current.reindex(months - 1).set_axis(months)
+    paired = current.notna() & previous.notna()
+    current, previous = current[paired], previous[paired]
+    summary["ic_autocorr"] = (
+        current.corr(previous)
+        if current.nunique() > 1 and previous.nunique() > 1
+        else np.nan
+    )
+    return summary
+
+
 # ==================================================
 # 3. 每日分组收益
 # ==================================================

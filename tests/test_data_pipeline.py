@@ -11,7 +11,7 @@ from baostock.data import resultset
 from quant import config
 from quant.data import baostock_client
 from quant.data.cache import DailyCacheIndex, missing_date_ranges
-from quant.data.calendar import get_required_data_range
+from quant.data.calendar import CalendarCoverageError, ensure_trading_calendar, get_required_data_range
 from quant.data.pipeline import build_daily_panel_to_parquet, summarize_cache_coverage
 from scripts import build_daily_panel
 
@@ -315,7 +315,7 @@ class TestDataPipeline(unittest.TestCase):
             return plan
 
         cases = (
-            ("2015-01-01", "2024-12-31", "2014-01-16", "2025-01-07", 1, 0),
+            ("2015-01-01", "2024-12-31", "2014-01-16", "2025-01-06", 1, 0),
             ("2020-01-01", "2025-12-31", "2019-01-16", "2026-01-07", 0, 1),
         )
         with (
@@ -367,7 +367,7 @@ class TestDataPipeline(unittest.TestCase):
         with (
             patch.multiple(
                 config, RESEARCH_START_DATE="2024-01-08", RESEARCH_END_DATE="2024-01-19",
-                PANEL_LOOKBACK=2, PANEL_FORWARD_HORIZON=2,
+                MOMENTUM_WINDOW=2, PANEL_LOOKBACK=2, PANEL_FORWARD_HORIZON=2,
             ),
             patch.object(build_daily_panel, "load_stock_metadata", return_value=stocks),
             patch.object(build_daily_panel, "TRADE_CALENDAR_PATH", calendar_path),
@@ -381,7 +381,7 @@ class TestDataPipeline(unittest.TestCase):
             redirect_stdout(io.StringIO()),
         ):
             with redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit) as failed:
-                build_daily_panel.main(["--dry-run"])
+                build_daily_panel.main(["--dry-run", "--factors", "momentum"])
             self.assertEqual(failed.exception.code, 2)
             self.assertIn("2023-12-21", error.getvalue())
             self.assertIn("2024-01-09", error.getvalue())
@@ -393,7 +393,7 @@ class TestDataPipeline(unittest.TestCase):
 
             query.side_effect = lambda start, end: calendar_rows(start, end).assign(is_trading_day=0)
             with redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
-                build_daily_panel.main([])
+                build_daily_panel.main(["--factors", "momentum"])
             self.assertIn("缺少历史缓冲", error.getvalue())
             query.assert_called()
             build.assert_not_called()
@@ -403,11 +403,11 @@ class TestDataPipeline(unittest.TestCase):
 
             query.reset_mock()
             query.side_effect = calendar_rows
-            build_daily_panel.main([])
+            build_daily_panel.main(["--factors", "momentum"])
             query.assert_called_once_with("2023-12-21", "2024-01-09")
             build.assert_called_once()
             self.assertEqual(build.call_args.kwargs["start_date"], "2024-01-04")
-            self.assertEqual(build.call_args.kwargs["end_date"], "2024-01-23")
+            self.assertEqual(build.call_args.kwargs["end_date"], "2024-01-29")
             self.assertEqual(build.call_args.kwargs["codes"], [self.code])
             save_universe.assert_called_once()
             query_daily.assert_not_called()
@@ -426,6 +426,49 @@ class TestDataPipeline(unittest.TestCase):
         self.assertEqual(needed["data_start_date"], "2019-01-02")
         # Weekly exit on Jan 6 is later than the fifth forward session on Jan 3.
         self.assertEqual(needed["data_end_date"], "2025-01-06")
+
+    def test_panel_range_uses_selected_factor_label_and_independent_backtest(self):
+        dates = pd.date_range("2023-01-01", "2025-03-01")
+        calendar = pd.DataFrame({"date": dates, "is_trading_day": dates.day_of_week < 5})
+        study = ("2024-01-01", "2024-12-31")
+
+        def required(factor, target, allow_buffer):
+            settings = config.load_experiment_config(factors=[factor], target=target, sampling="monthly")
+            settings["splits"] = (("Final_Test", *study, allow_buffer),)
+            return get_required_data_range(calendar, *study, lookback=None, forward_horizon=1, settings=settings)
+
+        fixed = required("momentum", "forward_5d", True)
+        monthly = required("holding_ret", "monthly_open_to_open_return", True)
+        self.assertEqual((fixed["data_start_date"], fixed["data_end_date"]), ("2023-12-04", "2025-01-07"))
+        self.assertEqual((monthly["data_start_date"], monthly["data_end_date"]), ("2023-01-16", "2025-02-03"))
+
+        # Even with a one-session manual floor and no post-split label buffer,
+        # the separately configured weekly backtest requires the January exit.
+        no_buffer = required("momentum", "forward_5d", False)
+        self.assertEqual(no_buffer["data_end_date"], "2025-01-06")
+
+    def test_monthly_panel_planning_reports_unavailable_tail_without_network(self):
+        dates = pd.date_range("2023-11-01", "2025-01-31")
+        calendar = self.root / "trade_calendar.csv"
+        pd.DataFrame({
+            "calendar_date": dates.strftime("%Y-%m-%d"),
+            "is_trading_day": (dates.day_of_week < 5).astype(int),
+        }).to_csv(calendar, index=False)
+        contents = calendar.read_bytes()
+        study = ("2024-01-01", "2024-12-31")
+        settings = config.load_experiment_config(
+            factors=["momentum"], target="monthly_open_to_open_return", sampling="monthly",
+        )
+        settings["splits"] = (("Final_Test", *study, True),)
+        with (
+            patch.object(baostock_client, "login") as login,
+            patch.object(baostock_client, "query_trade_dates") as query,
+            self.assertRaisesRegex(CalendarCoverageError, "monthly_open_to_open_return.*2024-12-31"),
+        ):
+            ensure_trading_calendar(*study, calendar_path=calendar, dry_run=True, settings=settings)
+        login.assert_not_called()
+        query.assert_not_called()
+        self.assertEqual(calendar.read_bytes(), contents)
 
 
 if __name__ == "__main__":
