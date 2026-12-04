@@ -8,6 +8,8 @@ A-share quantitative research framework built with Python.
 
 内置因子包括 20 个市场交易日动量 `momentum` 和筹码收益 `holding_ret`。实验可分别指定因子、收益标签和信号采样方式。默认使用五交易日收益标签和日采样，输出 Rank IC、分组收益、单调性和理论多空收益。组合回测单独配置，默认周频调仓，买入和卖出各 10 bp。
 
+研究假设、已发布结果、研报对照和后续决策见[实验日志](../reports/experiment_log.md)。
+
 ---
 
 # 1. 项目工作流
