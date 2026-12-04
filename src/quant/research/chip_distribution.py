@@ -3,6 +3,8 @@
 import numpy as np
 import pandas as pd
 
+from .market_state import build_float_market_weights, compute_mkt_holding_ret
+
 
 def _weighted_cost(starts, volume, amount, retention, window):
     # One accumulator per window. Later turnover reduces existing chips first.
@@ -98,3 +100,17 @@ def compute_holding_ret(daily_panel, trading_dates, window=250):
         values[ends[finite]] = holding_ret[finite]
 
     return result.assign(factor=values)
+
+
+def compute_holding_ret_adj(daily_panel, trading_dates, window=250):
+    """Multiply each raw chip return by the sign of its same-day market return."""
+    raw = compute_holding_ret(daily_panel, trading_dates, window=window)
+    if raw.empty:
+        return raw
+
+    weights, _ = build_float_market_weights(daily_panel)
+    market = compute_mkt_holding_ret(raw, weights).set_index("date")["mkt_holding_ret"]
+    dates = pd.to_datetime(raw["date"]).dt.normalize()
+    state = dates.map(market).to_numpy(dtype=float, na_value=np.nan)
+    direction = np.sign(np.where(np.isfinite(state), state, np.nan))
+    return raw.assign(factor=raw["factor"].to_numpy(dtype=float, na_value=np.nan) * direction)

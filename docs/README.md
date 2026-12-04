@@ -601,6 +601,18 @@ python scripts/build_market_holding_ret.py --experiment market_chip_v1
 
 `market_weight_coverage` 的分母是当天面板中**可观测**的全部正权重。它表示同时具有有效因子的股票覆盖了多少可观测权重。`weight_count_coverage` 表示权重可得的股票行比例，`factor_sample_coverage` 表示有效因子样本中有权重的股票比例。`max_weight_share` 和 `max_weight_to_median` 用于检查集中度和极端权重，统计不据此剔除股票。
 
+## 6.6 筹码收益调整因子
+
+`holding_ret_adj` 使用研报初始的零阈值口径。对股票 \(i\) 和交易日 \(t\)，因子为 `holding_ret[i,t] * sign(mkt_holding_ret[t])`。正市场状态保留原值，负状态反号，零状态使有效原值变为零。市场状态缺失时输出 `NaN`，原始因子缺失也继续保留。 [开源金工研报转载](https://finance.sina.com.cn/roll/2025-04-18/doc-inetqqsq4776690.shtml)
+
+因子从同一份 Daily Panel 计算原始筹码收益，并复用市场权重与聚合函数。每日所有股票共用由当日行情得出的市场符号，因子接口仍为 `date, code, factor`，实验产物用 `holding_ret_adj` 标识该因子。市场指标的流通市值代理仍是本项目的复现假设。已保存的市场月频 CSV 用于诊断对照，计算因子时直接使用当日面板。
+
+```powershell
+python -m quant.main --experiment holding_ret_adj_monthly_demo --mode evaluate --stage screen --factors holding_ret holding_ret_adj --target monthly_open_to_open_return --sampling monthly
+```
+
+两个因子可在同一 Screen 比较。`monthly_rank_ic.csv` 按因子和信号月输出，`monthly_group_returns.csv` 和 `monthly_long_short_returns.csv` 分别记录十分组与理论多空。相同有效股票样本中，市场符号非零时，调整后 Rank IC 应等于原 Rank IC 乘以该月末的市场符号。项目的 IC 胜率为 `IC > 0` 的比例，理论多空为第 10 组减第 1 组。对照研报时应分别核对胜率和多空方向。
+
 # 7. 回测输出文件说明
 
 | 文件 | 主要内容 |

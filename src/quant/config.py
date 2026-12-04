@@ -72,11 +72,12 @@ DEFAULT_SAMPLING = "daily"
 
 def load_experiment_config(*, factors=None, target=None, sampling=None):
     """Resolve the selected factors, target and sampling independently."""
-    from .research.chip_distribution import compute_holding_ret
+    from .research.chip_distribution import compute_holding_ret, compute_holding_ret_adj
     from .research.factors import compute_momentum
     from .research.labels import TARGET_SPECS
     from .research.sampling import SAMPLING_SPECS
 
+    chip_columns = ["volume", "amount", "turn", "tradestatus", "isST"]
     factor_registry = {
         "momentum": {
             "function": compute_momentum,
@@ -88,7 +89,13 @@ def load_experiment_config(*, factors=None, target=None, sampling=None):
             "function": compute_holding_ret,
             "params": {"window": CHIP_LOOKBACK},
             "lookback": CHIP_LOOKBACK,
-            "required_columns": ["volume", "amount", "turn", "tradestatus", "isST"],
+            "required_columns": chip_columns,
+        },
+        "holding_ret_adj": {
+            "function": compute_holding_ret_adj,
+            "params": {"window": CHIP_LOOKBACK},
+            "lookback": CHIP_LOOKBACK,
+            "required_columns": [*chip_columns, "close", "adjustflag"],
         },
     }
     names = list(factor_registry if factors is None else factors)
