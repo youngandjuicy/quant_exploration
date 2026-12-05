@@ -118,6 +118,7 @@ quant_exploration/
 │   ├── build_daily_panel.py
 │   ├── audit_dataset.py
 │   ├── audit_cache_integrity.py
+│   ├── run_holding_ret_sensitivity.py
 │   └── validate_calendar_extension.py
 │
 ├── src/
@@ -635,6 +636,20 @@ python -m quant.main --experiment holding_ret_adj_monthly_demo --mode evaluate -
 
 两个因子可在同一 Screen 比较。`monthly_rank_ic.csv` 按因子和信号月输出，`monthly_group_returns.csv` 和 `monthly_long_short_returns.csv` 分别记录十分组与理论多空。相同有效股票样本中，市场符号非零时，调整后 Rank IC 应等于原 Rank IC 乘以该月末的市场符号。项目的 IC 胜率为 `IC > 0` 的比例，理论多空为第 10 组减第 1 组。对照研报时应分别核对胜率和多空方向。
 
+## 6.7 筹码回看窗口敏感性（E004）
+
+实验入口从现有配置复制 `holding_ret` 和 `holding_ret_adj` 的因子定义，分别设置 20、40、60、120、250、500 个市场交易日的窗口，共 12 个候选因子。250 日版本保留原名，其余因子名附上窗口后缀，例如 `holding_ret_20` 和 `holding_ret_adj_20`。每个窗口用自己的原始因子和同一套流通市值代理权重计算当日市场状态。
+
+先确认 [500 日历史覆盖](#单次构建扩展历史覆盖)。从项目根目录运行以下命令，使用尚未存在的实验名称。
+
+```powershell
+python scripts/run_holding_ret_sensitivity.py --experiment holding_ret_lookback_sensitivity_demo
+```
+
+入口以月末采样和 `monthly_open_to_open_return` 标签运行 Discovery、Validation 的 Screen。结果写入 `results/<experiment>/screen/`，同名目录会被拒绝。分段和合并指标分别见 `factor_evaluation.csv` 和 `combined_factor_evaluation.csv`，原始与调整因子的指标差异见 `paired_window_comparison.csv`。`monthly_market_state.csv` 记录各窗口的逐月市场状态，`monthly_ic_pair_check.csv` 记录 Rank IC 符号核对。
+
+已发布实验的实际样本、配置和研究结论见 [E004 实验记录](../reports/experiment_log.md#e004)。
+
 # 7. 回测输出文件说明
 
 | 文件 | 主要内容 |
@@ -836,6 +851,8 @@ git diff --check
 ```
 
 建议在重要代码修改后运行相关测试，提交前运行完整测试。
+
+每次修改代码都在同一轮更新本 README，同步记录受影响的配置、命令、输入输出或运行流程。
 
 # 11. 推荐使用流程
 
