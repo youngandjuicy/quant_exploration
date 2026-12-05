@@ -119,6 +119,7 @@ quant_exploration/
 │   ├── audit_dataset.py
 │   ├── audit_cache_integrity.py
 │   ├── run_holding_ret_sensitivity.py
+│   ├── run_holding_ret_threshold_sensitivity.py
 │   └── validate_calendar_extension.py
 │
 ├── src/
@@ -649,6 +650,21 @@ python scripts/run_holding_ret_sensitivity.py --experiment holding_ret_lookback_
 入口以月末采样和 `monthly_open_to_open_return` 标签运行 Discovery、Validation 的 Screen。结果写入 `results/<experiment>/screen/`，同名目录会被拒绝。分段和合并指标分别见 `factor_evaluation.csv` 和 `combined_factor_evaluation.csv`，原始与调整因子的指标差异见 `paired_window_comparison.csv`。`monthly_market_state.csv` 记录各窗口的逐月市场状态，`monthly_ic_pair_check.csv` 记录 Rank IC 符号核对。
 
 已发布实验的实际样本、配置和研究结论见 [E004 实验记录](../reports/experiment_log.md#e004)。
+
+## 6.8 市场筹码收益切分阈值敏感性（E006）
+
+该入口在本地面板上计算一次 250 日 `holding_ret`，由信号日的市场筹码收益决定原始因子方向。两组实验共用月末信号、`monthly_open_to_open_return` 标签、十分组与至少 30 只股票的要求。Screen 使用 Discovery 和 Validation 两段。
+
+- **阈值网格**从 −6% 到 +2%，每次变动 1 个百分点。用 `sign(M − c)` 调整原始因子，恰等于阈值时，非缺失因子取零。
+- **剔除半宽**以 −2% 为中心，从 0 到 10 个百分点。市场值落在闭区间 `[c − δ, c + δ]` 时，整个月退出 IC、分组和多空统计。市场状态缺失单独记录。
+
+从项目根目录运行，选用尚未存在的实验名称。
+
+```powershell
+python scripts/run_holding_ret_threshold_sensitivity.py --experiment holding_ret_threshold_sensitivity_demo
+```
+
+结果发布到 `results/<experiment>/screen/`。`threshold_summary.csv` 和 `exclusion_band_summary.csv` 各自包含分段、合并指标及样本月数。对应前缀的月度 IC、市场状态、分组和多空明细分别保存，快照记录阈值、带宽和权重口径。正式实验设置和结论见 [E006 实验记录](../reports/experiment_log.md#e006)。
 
 # 7. 回测输出文件说明
 
