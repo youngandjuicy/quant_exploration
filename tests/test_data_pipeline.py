@@ -470,6 +470,53 @@ class TestDataPipeline(unittest.TestCase):
         query.assert_not_called()
         self.assertEqual(calendar.read_bytes(), contents)
 
+    def test_lookback_dry_run_reports_only_known_cache_coverage_for_short_calendar(self):
+        dates = pd.date_range("2019-04-01", "2021-08-01")
+        calendar = self.root / "trade_calendar.csv"
+        pd.DataFrame({
+            "calendar_date": dates.strftime("%Y-%m-%d"),
+            "is_trading_day": (dates.day_of_week < 5).astype(int),
+        }).to_csv(calendar, index=False)
+        panel_dates = pd.to_datetime(["2020-01-17", "2021-05-10"])
+        self.raw_df.assign(date=panel_dates).to_parquet(self.output_path, index=False)
+        self._seed_cache("2019-04-01", "2021-08-01", self.raw_df.assign(date=panel_dates))
+        stocks = pd.DataFrame({
+            "code": [self.code], "type": [1],
+            "ipo_date": [pd.Timestamp("2000-01-01")],
+            "out_date": pd.Series([pd.NaT], dtype="datetime64[ns]"),
+        })
+        before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+
+        with (
+            patch.multiple(config, RESEARCH_START_DATE="2021-01-01", RESEARCH_END_DATE="2021-04-30", CHIP_LOOKBACK=250),
+            patch.object(build_daily_panel, "load_stock_metadata", return_value=stocks),
+            patch.object(build_daily_panel, "TRADE_CALENDAR_PATH", calendar),
+            patch.object(build_daily_panel, "DATASET_OUTPUT_PATH", self.output_path),
+            patch.object(build_daily_panel, "build_daily_panel_to_parquet") as build,
+            patch.object(
+                build_daily_panel, "summarize_cache_coverage",
+                side_effect=lambda *args, **kwargs: summarize_cache_coverage(*args, cache_dir=self.cache_dir, **kwargs),
+            ),
+            patch.object(baostock_client, "login") as login,
+            patch.object(baostock_client, "query_trade_dates") as query_calendar,
+            patch.object(baostock_client, "query_daily") as query_daily,
+            redirect_stdout(io.StringIO()) as output,
+            self.assertRaises(SystemExit) as incomplete,
+        ):
+            build_daily_panel.main(["--dry-run", "--sampling", "monthly", "--max-factor-lookback", "500"])
+
+        self.assertEqual(incomplete.exception.code, 2)
+        report = output.getvalue()
+        self.assertIn("最早采样信号日 2021-01-29", report)
+        self.assertIn("本地 Daily Panel 实际行情覆盖 2020-01-17 至 2021-05-10", report)
+        self.assertIn("待扩展交易日历后确定", report)
+        self.assertIn("仅已知行情区间", report)
+        self.assertIn("完整命中：1", report)
+        self.assertIn("预计新增请求区间数量：0", report)
+        for operation in (build, login, query_calendar, query_daily):
+            operation.assert_not_called()
+        self.assertEqual({path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}, before)
+
 
 if __name__ == "__main__":
     unittest.main()

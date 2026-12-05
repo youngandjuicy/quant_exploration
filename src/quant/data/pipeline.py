@@ -1,4 +1,5 @@
 
+from numbers import Integral
 from os import close
 from pathlib import Path
 from tempfile import mkstemp
@@ -14,6 +15,15 @@ from . import baostock_client, cache, panel
 # ==================================================
 # 1. 通用辅助函数
 # ==================================================
+
+def resolve_build_lookback(max_factor_lookback):
+    """Apply an optional build-only floor without changing factor configuration."""
+    if max_factor_lookback is None:
+        return config.PANEL_LOOKBACK
+    if isinstance(max_factor_lookback, bool) or not isinstance(max_factor_lookback, Integral) or max_factor_lookback <= 0:
+        raise ValueError("--max-factor-lookback 必须是正整数")
+    return max(config.PANEL_LOOKBACK or 0, max_factor_lookback)
+
 
 def _validate_codes(codes):
     """检查股票代码列表。"""

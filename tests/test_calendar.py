@@ -7,6 +7,7 @@ from unittest.mock import call, patch
 import pandas as pd
 from baostock.data import resultset
 
+from quant import config
 from quant.data import baostock_client
 from quant.data.calendar import (
     CalendarCoverageError,
@@ -15,6 +16,7 @@ from quant.data.calendar import (
     get_trading_dates,
     get_required_data_range,
 )
+from scripts import build_daily_panel
 
 
 class TestCalendar(unittest.TestCase):
@@ -168,6 +170,56 @@ class TestCalendarExtension(unittest.TestCase):
                 pd.testing.assert_frame_equal(clean_trade_calendar(saved), merged)
                 self.assertEqual(data_range["data_start_date"], "2024-01-04")
                 self.assertEqual(data_range["data_end_date"], "2024-01-23")
+
+    def test_monthly_lookback_override_extends_calendar_and_includes_signal_day(self):
+        local = weekday_calendar("2019-04-01", "2021-08-01")
+        # January 31 is a Sunday. Close the preceding Friday to model a holiday.
+        local.loc[local["calendar_date"].eq("2021-01-29"), "is_trading_day"] = "0"
+        local.to_csv(self.path, index=False)
+        original = self.path.read_bytes()
+        study = ("2021-01-01", "2021-04-30")
+        with patch.object(config, "CHIP_LOOKBACK", 250):
+            settings = config.load_experiment_config(
+                factors=["holding_ret"], target="monthly_open_to_open_return", sampling="monthly",
+            )
+        settings["splits"] = (("Final_Test", *study, True),)
+
+        with (
+            patch.multiple(config, RESEARCH_START_DATE=study[0], RESEARCH_END_DATE=study[1]),
+            patch.object(build_daily_panel, "TRADE_CALENDAR_PATH", self.path),
+            patch.object(baostock_client, "login") as login,
+            patch.object(baostock_client, "query_trade_dates", side_effect=weekday_calendar) as query,
+            patch.object(baostock_client, "logout") as logout,
+        ):
+            _, baseline = ensure_trading_calendar(*study, calendar_path=self.path, dry_run=True, settings=settings)
+            self.assertEqual(baseline["data_start_date"], "2020-01-17")
+            _, _, preview_error = build_daily_panel.plan_build_calendar(
+                settings, dry_run=True, max_factor_lookback=500,
+            )
+            self.assertIn("dry-run", preview_error)
+            login.assert_not_called()
+            query.assert_not_called()
+            self.assertEqual(self.path.read_bytes(), original)
+
+            extended, actual, error = build_daily_panel.plan_build_calendar(
+                settings, dry_run=False, max_factor_lookback=500,
+            )
+            signal, window_start, count = build_daily_panel.first_factor_window(extended, settings, 500)
+            self.assertIsNone(error)
+            login.assert_called_once_with()
+            logout.assert_called_once_with()
+            query.assert_called_once()
+            self.assertEqual(query.call_args.args[1], "2019-03-31")
+
+        first_signal = pd.Timestamp("2021-01-28")
+        trading = get_trading_dates(extended)
+        expected_window_start = trading[trading <= first_signal][-500]
+        expected_panel_start = trading[trading < pd.Timestamp(study[0])][-500]
+        self.assertEqual(signal, first_signal)
+        self.assertEqual(window_start, expected_window_start)
+        self.assertEqual(len(trading[count - 500:count]), 500)
+        self.assertEqual(actual["data_start_date"], expected_panel_start.date().isoformat())
+        self.assertEqual(actual["data_end_date"], baseline["data_end_date"])
 
     def test_rejects_missing_or_duplicate_vendor_dates_before_publish(self):
         weekday_calendar("2024-01-10", "2024-02-15").to_csv(self.path, index=False)

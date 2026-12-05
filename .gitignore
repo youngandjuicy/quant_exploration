@@ -3,3 +3,5 @@
 *.csv
 *.parquet
 *.egg-info
+/data/**
+/results/**

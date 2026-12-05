@@ -191,7 +191,7 @@ python scripts/download_metadata.py
 python scripts/build_daily_panel.py --dry-run --factors momentum --target forward_5d --sampling monthly
 ```
 
-该模式不执行行情下载，主要检查：
+该模式离线运行，不写入文件。主要检查以下内容。
 
 - 股票基本资料是否完整。
 - 本地交易日历是否覆盖所需日期。
@@ -269,6 +269,26 @@ OUT_i \geq ResearchStart
 数据构建根据所选因子的最大回看计算起点，根据 Target 在 Sampling 信号上的端点规划计算标签终点，再取标签终点与独立回测退出日中的较晚日期。`PANEL_LOOKBACK` 和 `PANEL_FORWARD_HORIZON` 可设定正式构建的最小缓冲，设为 `None` 时由所选方案自动推导。计划所需行情字段取自因子、标签与回测字段的并集。
 
 研究阶段使用同一套端点规划在本地面板读取所需行情。Screen 只规划 Discovery 和 Validation，两个分段的标签退出日必须在本段内。Final Test 可由 `allow_future_buffer` 启用期后行情。自然形成的尾部不足、缺失的全市场行情日和股票级成交失败有独立的检查结果。
+
+### 单次构建扩展历史覆盖
+
+`--max-factor-lookback` 为本次构建设置历史覆盖下限，以市场交易日计。实际缓冲取它与所选因子、标签及 `PANEL_LOOKBACK` 要求中的最大值。省略该参数时使用原有配置。它只调整数据准备范围，因子公式、`CHIP_LOOKBACK`、研究分段、股票池和复权方式沿用原设置。
+
+为 E004 准备 500 日窗口时，先执行离线预检。
+
+```powershell
+python scripts/build_daily_panel.py --dry-run --sampling monthly --target forward_5d --max-factor-lookback 500
+```
+
+预检按现有月末采样逻辑定位首个信号日，并倒数 500 个市场交易日（含信号日）报告因子窗口起点。面板仍为评价流水线在首个研究交易日前保留完整历史缓冲，构建起点可能更早。如果本地日历历史不足，预检会给出拟补日历区间。能够确定其余边界时，预检一并报告已知范围内的缓存缺口和预计请求数。此时退出码为 `2`，准确的历史起点由正式构建补齐并校验交易日历后确定。正式构建按每只股票的缓存覆盖请求缺失区间。
+
+确认预检报告后，手动运行正式构建。
+
+```powershell
+python scripts/build_daily_panel.py --sampling monthly --target forward_5d --max-factor-lookback 500
+```
+
+上述命令用月末信号检查历史窗口，保留 `forward_5d` 所对应的构建尾端。E004 后续 Screen 仍使用 `monthly_open_to_open_return`，其 Discovery 和 Validation 的收益端点已在现有行情尾端以内。正式构建成功后，用[同一组参数审计面板](#101-数据集审计)。如果要续跑绑定旧面板或日历的实验，实验快照会检测输入文件变化。
 
 ## 4.6 缓存机制
 
@@ -748,6 +768,12 @@ PANEL_FORWARD_HORIZON
 
 ```powershell
 python scripts/audit_dataset.py
+```
+
+如果构建时指定了 `--factors`、`--target`、`--sampling` 或 `--max-factor-lookback`，审计时传入相同的参数，以便按同一日期范围核对面板。例如，完成上述 500 日扩展后执行以下命令。
+
+```powershell
+python scripts/audit_dataset.py --sampling monthly --target forward_5d --max-factor-lookback 500
 ```
 
 用于检查：

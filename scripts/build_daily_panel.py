@@ -7,8 +7,8 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from quant import config
-from quant.data.calendar import ensure_trading_calendar, get_trading_dates
-from quant.data.pipeline import build_daily_panel_to_parquet, summarize_cache_coverage
+from quant.data.calendar import CalendarCoverageError, ensure_trading_calendar, get_trading_dates
+from quant.data.pipeline import build_daily_panel_to_parquet, resolve_build_lookback, summarize_cache_coverage
 from quant.data.universe import clean_stock_basic, filter_a_share_stocks
 
 
@@ -56,8 +56,9 @@ def save_universe(candidates):
     print(f"历史股票清单已保存至 {UNIVERSE_OUTPUT_PATH}")
 
 
-def print_cache_plan(report):
-    print("\n========== 缓存覆盖分析 ==========")
+def print_cache_plan(report, *, partial=False):
+    scope = "（仅已知行情区间）" if partial else ""
+    print(f"\n========== 缓存覆盖分析{scope} ==========")
     for title, key in (
         ("完整命中", "full_hits"),
         ("需要下载完整区间", "full_downloads"),
@@ -82,10 +83,13 @@ def print_cache_plan(report):
     for reason, count in sorted(report["reuse_reasons"].items()):
         print(f"缓存未复用原因 · {reasons.get(reason, reason)}：{count} 只")
     print("\n========== 预检结论 ==========")
-    print("可以开始构建。预检未下载行情或写入文件。")
+    if partial:
+        print("完整区间的缓存命中及请求数量待补齐交易日历后计算。预检未联网或写入文件。")
+    else:
+        print("可以开始构建。预检未下载行情或写入文件。")
 
 
-def print_panel_coverage(path, calendar, start_date, end_date, required_columns):
+def print_panel_coverage(path, calendar, start_date, end_date, required_columns, *, show_history=False):
     if not path.is_file():
         print("本地 Daily Panel 尚未生成。")
         return
@@ -101,6 +105,13 @@ def print_panel_coverage(path, calendar, start_date, end_date, required_columns)
     for batch in panel.iter_batches(columns=["date"]):
         dates.update(value for value in pc.unique(batch.column(0)).to_pylist() if value is not None)
     observed = pd.DatetimeIndex(sorted(dates))
+    if show_history and not observed.empty:
+        print(f"本地 Daily Panel 实际行情覆盖 {observed[0].date()} 至 {observed[-1].date()}")
+        if observed[0] > pd.Timestamp(start_date):
+            last = (observed[0] - pd.Timedelta(days=1)).date()
+            print(f"需补充历史行情 {'至少 ' if calendar is None else ''}{start_date} 至 {last}")
+    if calendar is None:
+        return
     expected = get_trading_dates(calendar)
     expected = expected[(expected >= pd.Timestamp(start_date)) & (expected <= pd.Timestamp(end_date))]
     missing_dates = expected.difference(observed)
@@ -109,6 +120,46 @@ def print_panel_coverage(path, calendar, start_date, end_date, required_columns)
     elif not missing_dates.empty:
         first, last = missing_dates[0].date(), missing_dates[-1].date()
         print(f"本地 Daily Panel 缺少 {len(missing_dates)} 个所需交易日，首末缺口：{first} 至 {last}。")
+
+
+def first_factor_window(calendar, settings, window):
+    trading_dates = get_trading_dates(calendar)
+    sampling = settings["sampling_spec"]
+    sampled = sampling["function"](trading_dates, **sampling["params"])
+    for _, split_start, split_end, _ in settings["splits"]:
+        start = max(pd.Timestamp(split_start), pd.Timestamp(config.RESEARCH_START_DATE))
+        end = min(pd.Timestamp(split_end), pd.Timestamp(config.RESEARCH_END_DATE))
+        candidates = sampled[(sampled >= start) & (sampled <= end)]
+        if not candidates.empty:
+            signal = candidates.min()
+            count = trading_dates.get_loc(signal) + 1
+            return signal, trading_dates[count - window] if count >= window else None, count
+    raise ValueError("研究区间内没有可用于估算因子回看窗口的采样信号")
+
+
+def plan_build_calendar(settings, *, dry_run, max_factor_lookback):
+    lookback = resolve_build_lookback(max_factor_lookback)
+    start, end = config.RESEARCH_START_DATE, config.RESEARCH_END_DATE
+    calendar_options = {
+        "calendar_path": TRADE_CALENDAR_PATH,
+        "dry_run": dry_run,
+        "forward_horizon": config.PANEL_FORWARD_HORIZON,
+        "settings": settings,
+    }
+    try:
+        calendar, data_range = ensure_trading_calendar(start, end, lookback=lookback, **calendar_options)
+        return calendar, data_range, None
+    except CalendarCoverageError as exc:
+        if not dry_run or max_factor_lookback is None:
+            raise
+        # The normal plan verifies the research dates and unchanged right edge.
+        # With only the larger history floor unresolved, report known coverage.
+        try:
+            calendar, known = ensure_trading_calendar(start, end, lookback=config.PANEL_LOOKBACK, **calendar_options)
+        except CalendarCoverageError:
+            raise exc from None
+        known["data_start_date"] = get_trading_dates(calendar)[0].date().isoformat()
+        return calendar, known, str(exc)
 
 
 def main(argv=None):
@@ -126,6 +177,10 @@ def main(argv=None):
     parser.add_argument("--factors", nargs="+", metavar="FACTOR", help="指定本次准备的候选因子")
     parser.add_argument("--target", metavar="TARGET", help="指定本次准备的收益标签")
     parser.add_argument("--sampling", metavar="SAMPLING", help="指定本次准备的信号采样方式")
+    parser.add_argument(
+        "--max-factor-lookback", type=int, metavar="SESSIONS",
+        help="为本次构建增加因子回看覆盖下限，按市场交易日计",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -136,12 +191,11 @@ def main(argv=None):
         if missing := required_columns - set(config.DAILY_FIELDS.split(",")):
             raise ValueError(f"Daily Panel 行情配置无法提供所需字段：{sorted(missing)}")
         stock_basic = load_stock_metadata()
-        calendar, data_range = ensure_trading_calendar(
-            config.RESEARCH_START_DATE, config.RESEARCH_END_DATE,
-            calendar_path=TRADE_CALENDAR_PATH, dry_run=args.dry_run,
-            lookback=config.PANEL_LOOKBACK, forward_horizon=config.PANEL_FORWARD_HORIZON,
-            settings=settings,
+        calendar, data_range, coverage_error = plan_build_calendar(
+            settings, dry_run=args.dry_run, max_factor_lookback=args.max_factor_lookback,
         )
+        if args.max_factor_lookback is not None:
+            signal, window_start, history_count = first_factor_window(calendar, settings, args.max_factor_lookback)
     except (OSError, RuntimeError, ValueError) as exc:
         parser.error(str(exc))
     a_stocks = filter_a_share_stocks(stock_basic)
@@ -164,15 +218,33 @@ def main(argv=None):
         "至",
         data_range["research_last_trading_date"],
     )
-    print(f"行情下载区间 {start_date} 至 {end_date}")
+    if args.max_factor_lookback is not None:
+        print(f"最早采样信号日 {signal.date()}")
+        history_start = window_start.date().isoformat() if window_start is not None else "待扩展交易日历后确定"
+        print(f"{args.max_factor_lookback} 日因子窗口最早历史交易日（含信号日） {history_start}")
+        if window_start is None:
+            print(f"截至首个信号日，本地日历有 {history_count} 个交易日（含信号日）")
+    if coverage_error is None:
+        print(f"行情下载区间 {start_date} 至 {end_date}")
+    else:
+        print(coverage_error)
+        print(f"完整行情下载区间待定，当前可核对区间 {start_date} 至 {end_date}")
     print(f"沪深 A 股 {len(a_stocks)} 只，下载清单 {len(codes)} 只")
     print(f"行情覆盖期内有退市日期记录的股票 {delisted_during_period} 只")
     print(f"每批 {BATCH_SIZE} 只，预计 {(len(codes) + BATCH_SIZE - 1) // BATCH_SIZE} 批")
     print(f"复权方式 {config.DAILY_ADJUST_FLAG}")
     print(f"输出文件 {DATASET_OUTPUT_PATH}")
     if args.dry_run:
-        print_panel_coverage(DATASET_OUTPUT_PATH, calendar, start_date, end_date, required_columns)
-        print_cache_plan(summarize_cache_coverage(codes, start_date, end_date, force_refresh=args.force_refresh))
+        print_panel_coverage(
+            DATASET_OUTPUT_PATH, calendar if coverage_error is None else None, start_date, end_date, required_columns,
+            show_history=args.max_factor_lookback is not None,
+        )
+        print_cache_plan(
+            summarize_cache_coverage(codes, start_date, end_date, force_refresh=args.force_refresh),
+            partial=coverage_error is not None,
+        )
+        if coverage_error is not None:
+            raise SystemExit(2)
         return
 
     build_daily_panel_to_parquet(

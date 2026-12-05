@@ -1,4 +1,5 @@
 
+import argparse
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -9,6 +10,7 @@ import pyarrow.parquet as pq
 
 from quant import config
 from quant.data.panel import FLOAT_COLUMNS, INTEGER_COLUMNS
+from quant.data.pipeline import resolve_build_lookback
 from quant.data.calendar import (
     clean_trade_calendar,
     get_required_data_range,
@@ -70,7 +72,7 @@ def load_expected_universe():
     return set(codes)
 
 
-def load_expected_date_range():
+def load_expected_date_range(*, settings=None, max_factor_lookback=None):
 
     if not CALENDAR_PATH.exists():
         raise FileNotFoundError(
@@ -91,9 +93,9 @@ def load_expected_date_range():
         calendar_df=calendar,
         research_start=config.RESEARCH_START_DATE,
         research_end=config.RESEARCH_END_DATE,
-        lookback=config.PANEL_LOOKBACK,
+        lookback=resolve_build_lookback(max_factor_lookback),
         forward_horizon=config.PANEL_FORWARD_HORIZON,
-        settings=config.load_experiment_config(),
+        settings=config.load_experiment_config() if settings is None else settings,
     )
 
 
@@ -268,7 +270,7 @@ def count_duplicates_sqlite():
 # 5. 主审计程序
 # ==================================================
 
-def audit_dataset():
+def audit_dataset(*, settings=None, max_factor_lookback=None):
 
     if not DATASET_PATH.exists():
         raise FileNotFoundError(
@@ -276,7 +278,7 @@ def audit_dataset():
         )
 
     expected_codes = load_expected_universe()
-    expected_range = load_expected_date_range()
+    expected_range = load_expected_date_range(settings=settings, max_factor_lookback=max_factor_lookback)
 
     parquet_file = pq.ParquetFile(
         DATASET_PATH
@@ -662,9 +664,22 @@ def audit_dataset():
     return True
 
 
-if __name__ == "__main__":
-
-    success = audit_dataset()
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="按数据构建设置审计日线面板")
+    parser.add_argument("--factors", nargs="+", metavar="FACTOR")
+    parser.add_argument("--target", metavar="TARGET")
+    parser.add_argument("--sampling", metavar="SAMPLING")
+    parser.add_argument("--max-factor-lookback", type=int, metavar="SESSIONS", help="填写构建时使用的回看覆盖下限")
+    args = parser.parse_args(argv)
+    try:
+        settings = config.load_experiment_config(factors=args.factors, target=args.target, sampling=args.sampling)
+        success = audit_dataset(settings=settings, max_factor_lookback=args.max_factor_lookback)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
 
     if not success:
         raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
