@@ -422,6 +422,8 @@ Screen 阶段只使用 Discovery 和 Validation，不将 Final Test 作为因子
 
 两个分段都会排除未来标签跨越当前分段边界的信号日期。
 
+E007 使用标准 Screen 比较 250 日的 `holding_ret` 与零阈值 `holding_ret_adj`。两者已在同一配置下锁定并完成 Finalize。2025 年结果与同期对照见实验日志。[E007 实验日志](../reports/experiment_log.md#e007)
+
 ## 5.2 Lock：确认因子名单
 
 Screen 完成后，需要人工确认入选因子。
