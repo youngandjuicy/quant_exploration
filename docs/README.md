@@ -509,6 +509,27 @@ results/momentum_monthly_5d_demo_v2/backtest/
     └── long_short_returns.csv
 ```
 
+## 5.5 E008 月频组合基准
+
+```powershell
+python scripts/run_holding_ret_monthly_backtest.py
+```
+
+入口从本地行情重算 E007 锁定的两个 250 日因子，复用其 58 / 22 / 11 个完整月度日程。原始因子多 G1、空 G10，零阈值调整因子多 G10、空 G1。两种策略都报告统一的 G10 − G1 供对照。每组仍是独立等权多头组合。多空收益为两腿各 100% 名义的毛价差减估算费用，无借券融资和多空期末清算。
+
+E008 用全市场数据计算 E007 的市场状态，在生成组合目标前剔除 `sz.302132`。入场和退出只接受 `adjustflag=1` 的正常交易、有限正开盘价。无法取得合规端点时保留原目标及权重，按旧模型保留缺失收益。两端正常交易且标记为 1 的相邻行情也会检查 `preclose` 与上日收盘价的连续性，发现差异只记录。成本按单边 5、10、20 bp 估算，基准 10 bp，无风险利率为零。三个分段独立核算；2025 年为已观察样本。
+
+结果存于 `results/holding_ret_backtest_monthly_v1/backtest/`。可用新 `--experiment` 命名，已有目录会被拒绝。
+
+| 文件 | 内容 |
+| --- | --- |
+| `group_returns.csv` | G1–G10 按月毛／净收益及净值、目标和有效持仓数、权重换手、建仓调仓和清仓费用 |
+| `monthly_portfolio_returns.csv` | 因子方向对应的两腿收益、理论多空价差与估算净收益、双腿换手和成本 |
+| `monthly_holdings.csv` | 信号日的目标股票、组号和权重 |
+| `performance_summary.csv` | 分段、组合、费用情景及毛／净绩效；存在缺失周期时完整指标留空 |
+| `data_quality_summary.csv`、`invalid_holdings.csv`、`price_continuity.csv` | 覆盖数量、失败端点和持有期覆盖的价格衔接疑点 |
+| `signals.csv`、`monthly_schedule.csv`、`experiment_config.json` | 信号与执行日程、排除原因、E007 锁定配置和输入摘要 |
+
 # 6. 收益与评价指标
 
 ## 6.1 因子定义

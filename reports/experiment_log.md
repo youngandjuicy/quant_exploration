@@ -19,6 +19,7 @@
 | [E005](#e005) | [holding_ret_monthly_v2_check](../results/holding_ret_monthly_v2_check/) | 框架解耦后能否复现原始基准？ | E001 研究口径，使用独立配置快照 | Screen、Lock、Finalize 已完成 | Screen 与 E001 记录一致，已发布原始因子的 2025 年评价 |
 | [E006](#e006) | [holding_ret_threshold_sensitivity_v1](../results/holding_ret_threshold_sensitivity_v1/screen/) | 切分阈值和阈值附近剔除是否改善预测？ | 250 日，阈值 −6% 至 +2%，以 −2% 为中心剔除 0 至 10 个百分点 | Screen 已发布，名单 pending | −2% 弱于零阈值。扩大半宽后合并指标总体上升，Validation 支持有限 |
 | [E007](#e007) | [holding_ret_adj_oos_2025_v1](../results/holding_ret_adj_oos_2025_v1/screen/) | 零阈值调整在 2025 年是否仍具有预测能力？ | 250 日、零阈值，保留原始因子作同期对照 | Screen、Lock、Finalize 已发布 | 2025 年调整后平均 IC 接近零，月均理论多空提高 |
+| [E008](#e008) | [holding_ret_backtest_monthly_v1](../results/holding_ret_backtest_monthly_v1/backtest/) | 筹码收益能否转化为组合收益？ | 锁定两个因子，月频等权，5／10／20 bp | 严格基准已发布，完整绩效不可得 | 缺失端点使分组净值中断 |
 
 索引纳入当前可核对的研究结果和已指定的历史、计划实验。行情完整性审计单独存放。[数据审计目录](../results/data_audit/)
 
@@ -253,6 +254,25 @@ E007 Finalize 已观察后，在同一批 11 个 2025 年有效月上复用 E006
 | +1% | 11 | +1.37% | +0.429 | 36.36% | +0.410 | +1.19% |
 
 +1% 的动量月从 7 个降为 6 个。唯一改变方向的信号日是 2025-11-28，当日市场筹码收益为 +0.826%，因子从动量切换为反转。该月 Rank IC 从 −8.09% 变为 +8.09%，理论多空从 +0.94% 变为 −0.95%。总体平均 IC 提高 1.47 个百分点，月均理论多空下降 0.17 个百分点。全部差异来自这一个月。此结果只用于已观察样本上的阈值敏感性对照，零阈值仍保留为 E007 的锁定基准。[评价汇总](../results/holding_ret_adj_plus_1pct_2025_v1/posthoc/factor_evaluation.csv) · [逐月配对](../results/holding_ret_adj_plus_1pct_2025_v1/posthoc/paired_monthly.csv) · [十分组收益](../results/holding_ret_adj_plus_1pct_2025_v1/posthoc/monthly_group_returns.csv) · [来源与配置](../results/holding_ret_adj_plus_1pct_2025_v1/posthoc/provenance.json)
+
+<a id="e008"></a>
+
+### E008 · 筹码收益因子的月频组合基准
+
+- **运行与范围**　2026-12-09，使用 E007 锁定的 250 日 `holding_ret` 和零阈值 `holding_ret_adj`。对照沿用月末信号和开盘到开盘端点，Discovery、Validation、Final Test 分别运行 58、22、11 个月。2025 年为已观察样本，12 月信号因缺完整退出日排除。
+- **组合、成本与数据**　按信号日分成 G1–G10，各组等权独立核算。原始因子多 G1、空 G10，调整因子多 G10、空 G1。多空沿用两腿各 100% 名义的理论价差和估算成本。测试单边 5、10、20 bp，10 bp 为基准，年无风险利率为零。先在完整市场算因子，组合层排除 `sz.302132`。两个报价端点均须是 `adjustflag=1`、正常交易和有限正开盘价。缺失持仓保留原目标权重，沿用旧模型传播缺失，不填充收益。
+- **有效性**　每个因子均有 360,858 个目标股票月，其中 1,371 个缺失收益，1,145 个退出端点无效，306 个入场端点无效，80 个两端均无效。Discovery 首月所有分组净值即中断。例如原始因子 G1 的 `sh.600241` 在 2018-02-01 入场报价有效，2018-03-01 退出不可交易。
+
+| 分段 | 每因子缺失持仓 / 退出端点 | 原始 / 调整有效分组净收益月 | 每因子有效理论多空毛／净收益月 |
+| --- | --- | --- | --- |
+| Discovery | 1,011 / 855 | 104 / 97（各应有 580） | 6 / 1（应有 58） |
+| Validation | 206 / 159 | 87 / 85（各应有 220） | 6 / 2（应有 22） |
+| Final Test | 154 / 131 | 12 / 13（各应有 110） | 1 / 1（应有 11） |
+
+- **价格连续性**　目标持仓期间关联到 23,398 个去重的相邻正常交易报价差异，复权标记均为 1。前收盘相对上日收盘差异绝对值至少 1% 的有 21 个，至少 20% 的有 2 个，都在 Discovery。这些是复核候选，基准收益未按跳幅删改。
+- **状态与结论**　严格基准已发布。三个费率、两个因子、全部分段的分组及理论多空序列均存在缺失期，完整绩效保留为空。仅有收益的月份不代表全样本表现。后续若要核算可执行净值，需要先为买入失败和退出失败固定明确的持仓和资金处理规则。
+
+[实验快照](../results/holding_ret_backtest_monthly_v1/backtest/experiment_config.json) · [月度分组](../results/holding_ret_backtest_monthly_v1/backtest/group_returns.csv) · [理论多空](../results/holding_ret_backtest_monthly_v1/backtest/monthly_portfolio_returns.csv) · [绩效表](../results/holding_ret_backtest_monthly_v1/backtest/performance_summary.csv) · [缺失明细](../results/holding_ret_backtest_monthly_v1/backtest/invalid_holdings.csv) · [价格衔接诊断](../results/holding_ret_backtest_monthly_v1/backtest/price_continuity.csv)
 
 ## 4. 后续研究计划
 
