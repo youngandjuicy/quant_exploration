@@ -1,30 +1,213 @@
-# 实验日志
+# 筹码收益因子实验日志
 
-## 1. 研究概览
+## 0. 项目研究概览
 
-当前目标是用 BaoStock 沪深 A 股日线数据复现开源证券《筹码结构视角下的动量反转融合》。研究依次检验原始筹码收益的横截面预测能力、构建市场筹码收益代理、用市场状态调整个股因子方向。原始因子已有月频基准和一次框架迁移复核，零阈值调整因子、六窗口敏感性与阈值切分敏感性均已完成 Screen。[研报作者公开稿](https://finance.sina.com.cn/roll/2025-04-18/doc-inetqqsq4776690.shtml)
+本项目用 BaoStock 沪深 A 股日线数据复现开源证券《筹码结构视角下的动量反转融合》的核心研究逻辑。研究从三个问题展开。个股筹码浮盈能否预测未来横截面收益？市场整体赚钱效应能否判断动量和反转方向？考虑交易费用和无法成交后，两种固定方向的组合分别表现如何？[研报作者公开稿](https://finance.sina.com.cn/roll/2025-04-18/doc-inetqqsq4776690.shtml)
 
-**通用评价口径。** E001、E003、E005 使用月末最后一个市场交易日采样，标签从信号后的首个交易日开盘持有到下个月末信号后的首个交易日开盘。买卖端点要求正常交易及有效价格，组收益对有效标签等权。项目理论多空为因子最高组减最低组（G10 − G1），未计交易成本。IC 胜率为有效月份中 Rank IC 大于零的比例，月频 ICIR 用样本标准差并乘以 `sqrt(12)`。E002 是市场状态序列，单独记录。
+扩展后的 Daily Panel 覆盖 **2015-12-16 至 2026-01-12**，包括回看预热和部分期后退出行情。主线使用 250 个市场交易日（含信号日）的筹码收益，月末最后一个交易日采样，收益从该信号后的首个交易日开盘到下一月末信号后的首个交易日开盘。各月分十分组，Rank IC 要求至少 30 只有效股票。因子评价的**理论多空为 G10 − G1**，分组对有效标签等权，未扣费用。IC 胜率为有效月份 IC 大于零的比例，月频 ICIR 为平均 IC 除以样本标准差，再乘以 `sqrt(12)`。[E004 月度日程](../results/holding_ret_lookback_sensitivity_v1/screen/monthly_schedule.csv) · [E007 配置快照](../results/holding_ret_adj_oos_2025_v1/finalize/experiment_config.json)
 
-**样本分段。** Discovery 为 2018-01-01 至 2022-12-31，Validation 为 2023-01-01 至 2024-12-31，Final Test 为 2025-01-01 至 2025-12-31。Screen 仅使用前两段，收益退出端点须在本段内。E005 的 Finalize 已使用 2025 年数据评价原始因子。已观察的期外结果须记入日志，后续选择参数时不得将相同区间当作全新的盲测样本。
+| 样本段 | 信号所属区间 | 有效持有月 | 用途 |
+| --- | --- | ---: | --- |
+| Discovery | 2018-01-01 至 2022-12-31 | 58 | 发现阶段，退出端点须在本段内 |
+| Validation | 2023-01-01 至 2024-12-31 | 22 | 分段验证，退出端点须在本段内 |
+| Final Test | 2025-01-01 至 2025-12-31 | 11 | 冻结定义后的期外评价，按快照允许期后退出 |
 
-## 2. 实验索引
+Screen 使用前两段，Lock 固定因子名单与配置，Finalize 按锁定定义评价最终分段。2025 年已由 E005/E007 观察，E009 继续将其记为已观察样本。三个回测分段各自从现金开始。[E007 信号日历及排除原因](../results/holding_ret_adj_oos_2025_v1/finalize/signals.csv) · [E009 回测日程](../results/holding_ret_backtest_monthly_e009/backtest/monthly_schedule.csv)
 
-| 实验编号 | 实验名称 | 研究问题 | 主要配置 | 状态 | 主要结论 |
-| --- | --- | --- | --- | --- | --- |
-| [E001](#e001) | `holding_ret_monthly_20261203` | 原始筹码收益能否预测下月横截面收益？ | `holding_ret`，250 日，月末采样，月度开盘到开盘 | 历史 Screen，原目录当前缺失 | Discovery 和 Validation 平均 Rank IC 均为负，现存 E005 Screen 可交叉核对 |
-| [E002](#e002) | [mkt_holding_ret_20261203](../results/mkt_holding_ret_20261203/) | 如何从个股筹码收益估计市场状态？ | 250 日 `holding_ret`，流通市值代理加权，每日及月末观察 | 市场序列已发布 | 96 个有效月末中 38 个为正，占 39.58% |
-| [E003](#e003) | [holding_ret_adj_monthly_20261204](../results/holding_ret_adj_monthly_20261204/) | 零阈值市场状态调整能否改善原始因子？ | 原始与调整因子，250 日，月末采样，月度开盘到开盘 | Screen 已发布，名单 `pending` | 合并 80 个月，平均 Rank IC 从 −4.69% 升至 +6.78% |
-| [E004](#e004) | [holding_ret_lookback_sensitivity_v1](../results/holding_ret_lookback_sensitivity_v1/screen/) | 因子对筹码回看窗口有多敏感？ | 20、40、60、120、250、500 日，每个窗口独立估计市场状态 | Screen 已发布，名单 pending | 120、250、500 日调整因子两段均为正 IC，短窗口跨段波动较大 |
-| [E005](#e005) | [holding_ret_monthly_v2_check](../results/holding_ret_monthly_v2_check/) | 框架解耦后能否复现原始基准？ | E001 研究口径，使用独立配置快照 | Screen、Lock、Finalize 已完成 | Screen 与 E001 记录一致，已发布原始因子的 2025 年评价 |
-| [E006](#e006) | [holding_ret_threshold_sensitivity_v1](../results/holding_ret_threshold_sensitivity_v1/screen/) | 切分阈值和阈值附近剔除是否改善预测？ | 250 日，阈值 −6% 至 +2%，以 −2% 为中心剔除 0 至 10 个百分点 | Screen 已发布，名单 pending | −2% 弱于零阈值。扩大半宽后合并指标总体上升，Validation 支持有限 |
-| [E007](#e007) | [holding_ret_adj_oos_2025_v1](../results/holding_ret_adj_oos_2025_v1/screen/) | 零阈值调整在 2025 年是否仍具有预测能力？ | 250 日、零阈值，保留原始因子作同期对照 | Screen、Lock、Finalize 已发布 | 2025 年调整后平均 IC 接近零，月均理论多空提高 |
-| [E008](#e008) | [holding_ret_backtest_monthly_v1](../results/holding_ret_backtest_monthly_v1/backtest/) | 筹码收益能否转化为组合收益？ | 锁定两个因子，月频等权，5／10／20 bp | 严格基准已发布，完整绩效不可得 | 缺失端点使分组净值中断 |
-| [E009](#e009) | [holding_ret_backtest_monthly_e009](../results/holding_ret_backtest_monthly_e009/backtest/) | 停牌结转后两个固定方向的组合表现如何？ | E008 冻结目标，独立账户，5／10／20 bp | 已完成 | 三个分段完整核算，单列陈旧估值和残仓 |
+- **因子证据**　E003 的零阈值调整在 Discovery 和 Validation 共 80 个月将平均 Rank IC 从 **−4.69% 提高到 +6.78%**。E007 的 2025 年调整后平均 IC 为 **−0.10%**，Screen 中的正 IC 未延续。
+- **组合证据**　E008 暴露了少量个股缺失收益中断整组净值的问题。E009 引入实际仓位和现金后完成三个独立分段。10 bp 下，调整策略在三个分段的累计合成净收益为 **+187.73%、+72.22%、+14.23%**。解释结果时应同时考虑 2025 年只有 11 期、空头为合成口径，以及期末仍有残仓和长期陈旧估值。
 
-索引纳入当前可核对的研究结果和已指定的历史、计划实验。行情完整性审计单独存放。[数据审计目录](../results/data_audit/)
+**研究顺序**　[原始基准 E001](#e001) 和 [市场状态 E002](#e002) → [方向调整 E003](#e003) → [窗口 E004](#e004)、[基准复核 E005](#e005)、[阈值 E006](#e006) → [期外检验 E007](#e007) → [严格基准 E008](#e008) 和 [账户回测 E009](#e009)。[数据审计目录](../results/data_audit/)
 
-## 3. 实验详细记录
+<a id="e003"></a>
+
+## 1. E003 · 基础因子与零阈值验证
+
+**实验与状态**　`holding_ret_adj_monthly_20261204`，2026-12-04。Screen 已发布，名单为 `pending`。[配置快照](../results/holding_ret_adj_monthly_20261204/screen/experiment_config.json) · [名单状态](../results/holding_ret_adj_monthly_20261204/screen/selected_factors.json)
+
+`holding_ret` 衡量当前成交均价相对留存筹码加权成本的收益。E003 沿用 [E002](#e002) 的市场权重代理，让 `holding_ret_adj = holding_ret × sign(mkt_holding_ret)`。市场筹码收益为正时保留排序，负时反转，零时有效因子取零，市场状态缺失时调整因子缺失。两个因子共用样本和收益标签。
+
+| 分段 | 因子 | 有效月 | 平均 Rank IC | 年化 ICIR | IC 胜率 | 月均理论多空 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Discovery | 原始 | 58 | −5.41% | −1.265 | 43.10% | −0.95% |
+| Discovery | 调整 | 58 | +6.57% | 1.588 | 62.07% | +2.30% |
+| Validation | 原始 | 22 | −2.81% | −0.685 | 45.45% | −0.83% |
+| Validation | 调整 | 22 | +7.34% | 2.046 | 68.18% | +2.88% |
+| 合并 | 原始 | 80 | −4.69% | −1.113 | 43.75% | −0.91% |
+| 合并 | 调整 | 80 | +6.78% | 1.707 | 63.75% | +2.46% |
+
+合并统计直接基于 80 个逐月观测。52 个负市场状态月的 Rank IC 反号，28 个正状态月保持不变。两个分段均改善。研报表 1 的原始／调整平均 IC 为 −4.55%／+6.67%，可作方向参考。项目与研报的样本期、市场权重、原始因子胜率及多空腿口径仍需区分。研究决策是保留零阈值作为比较基准，先检验回看窗口敏感性。[分段指标](../results/holding_ret_adj_monthly_20261204/screen/factor_evaluation.csv) · [逐月 IC](../results/holding_ret_adj_monthly_20261204/screen/monthly_rank_ic.csv) · [逐月理论多空](../results/holding_ret_adj_monthly_20261204/screen/monthly_long_short_returns.csv) · [逐月十分组](../results/holding_ret_adj_monthly_20261204/screen/monthly_group_returns.csv) · [研报表 1](https://n.sinaimg.cn/spider20250418/452/w1080h172/20250418/cbd6-d3578774a64ec43163b8d01abe7d3480.png)
+
+<a id="e004"></a>
+
+## 2. E004 · 回看窗口敏感性
+
+**实验与状态**　`holding_ret_lookback_sensitivity_v1`，2026-12-05。六个窗口共用 58 个 Discovery 月和 22 个 Validation 月，各窗口独立估计市场状态并使用零阈值。250 日沿用原有因子名，其他窗口用相应日数后缀。仅 Screen，名单为 `pending`。[配置快照](../results/holding_ret_lookback_sensitivity_v1/screen/experiment_config.json) · [名单状态](../results/holding_ret_lookback_sensitivity_v1/screen/selected_factors.json)
+
+箭头为原始 → 调整。月均有效股票数按因子与标签同时有效的股票统计，同窗口两因子样本一致。
+
+| 窗口（日） | D 平均 IC | V 平均 IC | 合并平均 IC | 合并年化 ICIR | 合并 IC 胜率 | 合并月均理论多空 | 月均有效股数 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20 | −2.04% → +1.63% | −2.71% → −1.55% | −2.22% → +0.75% | −0.640 → 0.214 | 38.75% → 57.50% | −0.98% → +0.77% | 4,098 |
+| 40 | −4.15% → +2.41% | −2.37% → −1.29% | −3.66% → +1.39% | −0.940 → 0.346 | 45.00% → 52.50% | −1.12% → +0.71% | 4,076 |
+| 60 | −4.58% → +5.41% | −2.24% → +0.09% | −3.93% → +3.94% | −0.986 → 0.989 | 45.00% → 61.25% | −1.06% → +1.49% | 4,054 |
+| 120 | −5.41% → +5.14% | −2.39% → +6.39% | −4.58% → +5.49% | −1.090 → 1.336 | 41.25% → 61.25% | −1.05% → +2.04% | 3,985 |
+| 250 | −5.41% → +6.57% | −2.81% → +7.34% | −4.69% → +6.78% | −1.113 → 1.707 | 43.75% → 63.75% | −0.91% → +2.46% | 3,825 |
+| 500 | −5.82% → +5.01% | −2.69% → +6.02% | −4.96% → +5.29% | −1.183 → 1.272 | 40.00% → 61.25% | −0.98% → +1.71% | 3,499 |
+
+250 日调整版在六个候选窗口中合并平均 IC、ICIR、IC 胜率和月均理论多空最高，平均 IC 分别高于 120 日和 500 日 **1.29、1.49 个百分点**。三者在两段均有正 IC，20 和 40 日调整版在 Validation 仍为负，60 日在该段接近零。窗口越长，月均有效股票越少，比较同时包含样本构成差异。480 个窗口与月份配对均通过 IC 符号关系核对。保留 250 日作为历史对照，E004 未根据最高 ICIR 锁定新参数。[分段指标](../results/holding_ret_lookback_sensitivity_v1/screen/factor_evaluation.csv) · [合并指标](../results/holding_ret_lookback_sensitivity_v1/screen/combined_factor_evaluation.csv) · [市场状态汇总](../results/holding_ret_lookback_sensitivity_v1/screen/market_state_summary.csv) · [逐月配对和有效股票数](../results/holding_ret_lookback_sensitivity_v1/screen/monthly_ic_pair_check.csv) · [研报表 3](https://n.sinaimg.cn/spider20250418/570/w1080h290/20250418/c459-234994cf47e227e32893b397ccfd9356.png)
+
+<a id="e005"></a>
+
+## 3. E005/E006 · 基准复核与阈值敏感性
+
+### E005 · 原始因子基准
+
+`holding_ret_monthly_v2_check` 在 Factor、Target、Sampling 解耦后复核 E001。250 日原始因子的 58／22 个月 Screen 指标与 E001 历史记录一致，同期逐月结果与 E003、E004 的 250 日基准一致。E005 独立锁定原始因子并完成 Finalize，2025 年 11 个月平均 IC 为 **−5.20%**、年化 ICIR **−1.855**、IC 胜率 **27.27%**、月均理论多空 **+0.25%**。现存快照未写入具体执行时间。后续将 2025 年原始因子表现记作已观察证据。[E005 Screen](../results/holding_ret_monthly_v2_check/screen/factor_evaluation.csv) · [Screen 快照](../results/holding_ret_monthly_v2_check/screen/experiment_config.json) · [锁定名单](../results/holding_ret_monthly_v2_check/screen/selected_factors.json) · [E005 Finalize](../results/holding_ret_monthly_v2_check/finalize/factor_evaluation.csv)
+
+<a id="e006"></a>
+
+### E006 · 市场状态切分阈值
+
+`holding_ret_threshold_sensitivity_v1`，2026-12-05。固定 250 日窗口，阈值从 −6% 至 +2%，每次变动 1 个百分点。以 `sign(M − c)` 调整因子，同一阈值的 D/V 日程保持 58／22 月。仅 Screen，名单为 `pending`。[配置快照](../results/holding_ret_threshold_sensitivity_v1/screen/experiment_config.json) · [名单状态](../results/holding_ret_threshold_sensitivity_v1/screen/selected_factors.json)
+
+| 阈值 | 合并平均 IC | 年化 ICIR | IC 胜率 | 月均理论多空 | 动量月／有效月 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| −2% | +4.35% | 1.024 | 57.50% | +1.89% | 41/80 |
+| 0% | +6.78% | 1.707 | 63.75% | +2.46% | 28/80 |
+| +1% | +6.81% | 1.716 | 65.00% | +2.41% | 25/80 |
+
++1% 的合并 IC 只比 0% 高 **0.029 个百分点**，ICIR 高 **0.009**，月均理论多空低 **0.046 个百分点**，Validation 指标相同。项目的 −2% 结果弱于零阈值。阈值测试保留零阈值基准，未依据 IC 或 ICIR 的单项峰值更换阈值。[完整阈值网格](../results/holding_ret_threshold_sensitivity_v1/screen/threshold_summary.csv) · [逐月 IC](../results/holding_ret_threshold_sensitivity_v1/screen/threshold_monthly_ic.csv) · [研报表 7](https://n.sinaimg.cn/spider20250418/669/w1080h389/20250418/e504-3013e50a17b050313c32b54888f726a7.png)
+
+剔除实验以 **−2%** 为中心，剔除距离阈值不超过半宽的月份。零半宽对应 −2% 基准。表中 D/V 为 Discovery/Validation。
+
+| 半宽（百分点） | D 有效月 | V 有效月 | 合并有效月 | 合并剔除月 |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 58 | 22 | 80 | 0 |
+| 1 | 51 | 20 | 71 | 9 |
+| 2 | 40 | 14 | 54 | 26 |
+| 3 | 36 | 11 | 47 | 33 |
+| 4 | 31 | 7 | 38 | 42 |
+| 5 | 27 | 3 | 30 | 50 |
+| 6 | 19 | 3 | 22 | 58 |
+| 7 | 17 | 3 | 20 | 60 |
+| 8 | 14 | 3 | 17 | 63 |
+| 9 | 11 | 2 | 13 | 67 |
+| 10 | 8 | 1 | 9 | 71 |
+
+半宽扩大时合并 ICIR 大体上升但有回落，Validation 的改善缺乏一致性。半宽 9 个百分点时 Validation 只剩 2 个月，平均 IC 为 −5.12%。半宽 10 个百分点时合并只剩 9 个月，Validation 仅余 1 个月，ICIR 无法估计。同一保留月的因子方向和结果与零半宽版本相同。因此，变化主要反映月份构成，未据此锁定剔除规则。[剔除区间汇总](../results/holding_ret_threshold_sensitivity_v1/screen/exclusion_band_summary.csv) · [逐月剔除状态](../results/holding_ret_threshold_sensitivity_v1/screen/exclusion_band_market_state.csv) · [研报表 8](https://n.sinaimg.cn/spider20250418/770/w1080h490/20250418/6e9a-194e8055d21bf067d8aeb61797d1b6be.png)
+
+<a id="e007"></a>
+
+## 4. E007 · 2025 年期外检验
+
+**Screen 与锁定**　`holding_ret_adj_oos_2025_v1` 的 Screen 在 2018–2024 年复核两个因子，与 E003、E004 250 日及 E005/E006 对应基准匹配。2026-12-06 锁定并发布 Finalize。研究对象是 250 日、**零阈值调整因子**，原始因子一同锁定作同期对照。[Screen 汇总](../results/holding_ret_adj_oos_2025_v1/screen/factor_evaluation.csv) · [锁定名单](../results/holding_ret_adj_oos_2025_v1/finalize/selected_factors.json) · [Finalize 配置](../results/holding_ret_adj_oos_2025_v1/finalize/experiment_config.json)
+
+**Finalize**　2025 年有 11 个有效持有月，11 月信号于 2026-01-05 退出。12 月信号缺完整退出端点，状态为 `calendar_tail`。月度 IC 和有效股票数可在配对文件追溯，两个因子共用 53,598 个有效股票–信号日键。
+
+| 因子 | 有效月 | 平均 Rank IC | 年化 ICIR | IC 胜率 | 月均理论多空 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 原始 | 11 | −5.20% | −1.855 | 27.27% | +0.25% |
+| 调整 | 11 | −0.10% | −0.032 | 27.27% | +1.36% |
+
+调整因子在 Discovery 和 Validation 的平均 IC 分别为 +6.57% 和 +7.34%，到 2025 年降至 **−0.10%**，明显衰减。相较同期原始因子，调整平均 IC 高 5.09 个百分点、理论多空高 1.11 个百分点，正 IC 月份比例相同。11 个月中市场状态 7 正、4 负，逐月 IC 的符号调整关系可复核。样本较短，预测表现仅作描述性比较。2025 年的账户回测另见 E008/E009。[Finalize 指标](../results/holding_ret_adj_oos_2025_v1/finalize/factor_evaluation.csv) · [配对明细](../results/holding_ret_adj_oos_2025_v1/finalize/paired_comparison/paired_monthly.csv) · [信号与排除原因](../results/holding_ret_adj_oos_2025_v1/finalize/signals.csv)
+
+**+1% 事后对照**　2026-12-07，在已观察同一批 11 个月后另行检查 +1%。平均 IC **+1.37%**、年化 ICIR **0.429**、IC 胜率 **36.36%**、月均理论多空 **+1.19%**。唯一翻转的日期为 2025-11-28，市场筹码收益为 +0.826%。与零阈值相比，平均 IC 高 1.47 个百分点、理论多空低 0.17 个百分点。该对照保存在独立 `posthoc` 目录，E007 锁定定义仍为零阈值。[事后汇总](../results/holding_ret_adj_plus_1pct_2025_v1/posthoc/factor_evaluation.csv) · [逐月差异](../results/holding_ret_adj_plus_1pct_2025_v1/posthoc/paired_monthly.csv) · [事后配置来源](../results/holding_ret_adj_plus_1pct_2025_v1/posthoc/provenance.json)
+
+<a id="e008"></a>
+
+## 5. E008 · 初版组合回测与缺失诊断
+
+`holding_ret_backtest_monthly_v1`，2026-12-09。按锁定因子构建月频等权十分组，使用相同调仓日程和固定多空方向。组合层沿用 `sz.302132` 的排除决定。两个价格端点均需正常交易、有效开盘价及 `adjustflag=1`。基准在组合收益计算中保留目标权重，未设置实际持仓和现金结转。[配置快照](../results/holding_ret_backtest_monthly_v1/backtest/experiment_config.json)
+
+每个因子有 **360,858 个目标股票月**，其中 **1,371 个收益缺失（0.380%）**。两因子的缺失股票月键相同。按端点分类如下，两端同时无效的有 80 个股票月。
+
+| 端点首要原因，每因子 | 入场端 | 退出端 |
+| --- | ---: | ---: |
+| 停牌或非正常交易（本次均为 `tradestatus=0`） | 285 | 1,020 |
+| 行情记录缺失 | 0 | 107 |
+| 复权标记异常触发过滤 | 21 | 18 |
+| 无效端点合计 | 306 | 1,145 |
+
+1 个复权标记异常的退出端点同时停牌，上表按首要原因为停牌计数。行情缺失和复权异常表示报价资格有问题，实际可成交性无法由这两个标签确定。[缺失明细](../results/holding_ret_backtest_monthly_v1/backtest/invalid_holdings.csv) · [数据质量汇总](../results/holding_ret_backtest_monthly_v1/backtest/data_quality_summary.csv)
+
+| 分段 | 每因子缺失股票月 | 有效净收益组月（原始／调整） | 有效净值组月（原始／调整） | 每因子多空有效月（毛／净） |
+| --- | ---: | ---: | ---: | ---: |
+| Discovery | 1,011 | 104 / 97 | 0 / 0 | 6 / 1 |
+| Validation | 206 | 87 / 85 | 14 / 14 | 6 / 2 |
+| Final Test | 154 | 12 / 13 | 3 / 5 | 1 / 1 |
+
+理论分组可以对有效标签取均值。实际持仓一旦建立，缺退出价格就会影响组合估值、后续的资金和持仓权重。E008 中任一成分收益缺失使整组当期收益缺失，净值从首个缺失期起中断。三档费用下全部 **396 行绩效**均为 `incomplete_returns`。这个失败基准记录了为何需要维护现金、实际仓位和历史估值。价格连续性审计另有记录，其中至少 1% 的差异 21 个、至少 20% 的差异 2 个，未按跳幅调整结果。[逐月分组与净值](../results/holding_ret_backtest_monthly_v1/backtest/group_returns.csv) · [逐月合成多空](../results/holding_ret_backtest_monthly_v1/backtest/monthly_portfolio_returns.csv) · [绩效状态](../results/holding_ret_backtest_monthly_v1/backtest/performance_summary.csv) · [价格连续性诊断](../results/holding_ret_backtest_monthly_v1/backtest/price_continuity.csv)
+
+<a id="e009"></a>
+
+## 6. E009 · 月频账户回测
+
+### 6.1 组合与账户口径
+
+`holding_ret_backtest_monthly_e009` 已完成。E009 复用 E007 锁定因子与 E008 的日程、等权组别、**721,716 条目标持仓**及 `sz.302132` 排除。月末产生信号，次一市场交易日开盘调仓。三个分段各自从现金独立初始化。
+
+- **方向与资金**　原始因子多 G1、空 G10，调整因子多 G10、空 G1。两腿各按 100% 名义、分别用本腿期初权益核算。合成毛收益为多头组毛收益减空头组毛收益，合成净收益再扣两腿各自的费用率。空头腿以分组收益合成，未建立融券、保证金或融资账户。
+- **持仓与现金**　每组权益为现金加实际持仓市值。调仓先执行可成交卖单，再按可用资金买入。买入失败留现金，资金不足时可执行买单同比例缩减。卖出失败保留仓位，下次调仓重试。估值使用当次开盘前最近正常交易的有效收盘价。停牌、缺行和无效开盘分别记录。
+- **交易费用**　单边 5、10、20 bp，10 bp 为基准。按实际成交额收取费用，包含首次建仓、正常调仓和期末实际清仓。期末不可卖仓位继续按历史报价计入权益。E009 使用面板的 `open`、`close`，取消 E008 的 `adjustflag=1` 过滤，因此相对 E008 同时改变了账户处理和报价资格。
+
+[配置、输入身份和方法快照](../results/holding_ret_backtest_monthly_e009/backtest/experiment_config.json) · [冻结的月度日程](../results/holding_ret_backtest_monthly_e009/backtest/monthly_schedule.csv) · [E008 目标持仓](../results/holding_ret_backtest_monthly_v1/backtest/monthly_holdings.csv)
+
+### 6.2 净绩效和成本敏感性
+
+**10 bp 合成多空净绩效。** 月胜率为净收益为正的月份占比，Sharpe 使用零无风险利率。各段单独复利。
+
+| 因子 | 分段 | 持有月 | 累计净收益 | 年化净收益 | 年化波动 | Sharpe | 最大回撤 | 月胜率 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 原始 | Discovery | 58 | +35.41% | +6.47% | 18.23% | 0.433 | −45.12% | 50.00% |
+| 原始 | Validation | 22 | +6.59% | +3.54% | 17.39% | 0.284 | −15.20% | 59.09% |
+| 原始 | Final Test | 11 | −8.33% | −9.05% | 13.19% | −0.656 | −14.94% | 36.36% |
+| 调整 | Discovery | 58 | +187.73% | +24.44% | 17.12% | 1.371 | −15.08% | 62.07% |
+| 调整 | Validation | 22 | +72.22% | +34.52% | 14.94% | 2.080 | −9.25% | 77.27% |
+| 调整 | Final Test | 11 | +14.23% | +15.62% | 12.06% | 1.265 | −5.30% | 63.64% |
+
+**单边成本敏感性。** 每格为累计净收益 / 年化净收益。
+
+| 因子 | 分段 | 5 bp | 10 bp | 20 bp |
+| --- | --- | ---: | ---: | ---: |
+| 原始 | Discovery | +43.69% / +7.79% | +35.41% / +6.47% | +20.26% / +3.89% |
+| 原始 | Validation | +9.12% / +4.87% | +6.59% / +3.54% | +1.72% / +0.94% |
+| 原始 | Final Test | −7.00% / −7.62% | −8.33% / −9.05% | −10.92% / −11.85% |
+| 调整 | Discovery | +209.37% / +26.32% | +187.73% / +24.44% | +148.90% / +20.76% |
+| 调整 | Validation | +76.90% / +36.50% | +72.22% / +34.52% | +63.23% / +30.64% |
+| 调整 | Final Test | +16.08% / +17.66% | +14.23% / +15.62% | +10.62% / +11.64% |
+
+提高费率在六个策略分段中均降低净收益。调整策略在三段、三档费率下均高于原始策略，2025 年原始策略三档均为负。成本情景分别模拟，费用也影响现金约束下的实际成交量。2025 年只有 11 期，年化值应结合累计收益和回撤解读。[绩效汇总，筛选 `synthetic_long_short`、`net`](../results/holding_ret_backtest_monthly_e009/backtest/performance_summary.csv) · [逐月策略收益与净值](../results/holding_ret_backtest_monthly_e009/backtest/monthly_portfolio_returns.csv) · [净值图](../results/holding_ret_backtest_monthly_e009/figures/equity_curve_10bp.svg) · [回撤图](../results/holding_ret_backtest_monthly_e009/figures/drawdown_curve_10bp.svg)
+
+### 6.3 换手、成交和估值风险
+
+单组月度双边换手为 **（实际买入额 + 实际卖出额）÷ 该组期初权益**，含建仓与期末实际清仓。两腿平均以两腿比率的算术平均计，两腿之和对应各 100% 名义资金的合计成交活动，全部分组平均则涵盖两个因子的全部十分组。
+
+| 分段 | 两腿平均（原始／调整） | 两腿之和（原始／调整） | 全部分组平均 |
+| --- | ---: | ---: | ---: |
+| Discovery | 102.28% / 125.52% | 204.57% / 251.04% | 154.71% |
+| Validation | 106.37% / 122.43% | 212.75% / 244.85% | 156.48% |
+| Final Test | 129.45% / 146.43% | 258.89% / 292.87% | 166.53% |
+
+10 bp 下全组月末现金均值在 D/V/Final Test 依次为 **1.783%、4.559%、9.081%**，去除各段最后清仓月后为 **0.090%、0.046%、0.044%**。有 666,572 条现金不足的买单记录，其中包含部分成交，另有 545 条停牌买单记录。下表金额为**归一化模拟账户单位**（每组初始权益 1），汇总全部分组。未成交金额为保存的计划金额减成交金额，失败卖单按历史估值，跨月重试可重复出现。
+
+| 分段 | 累计实际买入 | 累计实际卖出 | 累计未成交买单 | 累计未成交卖单 |
+| --- | ---: | ---: | ---: | ---: |
+| Discovery | 890.62 | 897.06 | 19.12 | 16.77 |
+| Validation | 323.55 | 325.01 | 2.92 | 2.23 |
+| Final Test | 214.27 | 221.94 | 1.59 | 1.21 |
+
+**10 bp 陈旧估值与期末残仓。** 陈旧占比为陈旧市值/组权益，组月均值纳入无陈旧估值的组月。分段残仓比例为各组残仓市值之和除以该段各组期末权益之和。持仓行数纳入两个因子的分组记录，股票数按代码去重。
+
+| 分段 | 停牌／缺报价结转组股月 | 陈旧占比均值／最大 | 最长自然日 | 残仓行／股票数 | 分段残仓占权益 | 单账户最高 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Discovery | 2,774 / 3,170 | 1.493% / 11.800% | 1,604 | 144 / 72 | 1.624% | 11.328% |
+| Validation | 286 / 972 | 0.568% / 6.873% | 664 | 80 / 40 | 0.668% | 5.245% |
+| Final Test | 256 / 188 | 0.445% / 2.411% | 334 | 48 / 24 | 0.557% | 2.017% |
+
+三档均记录到有效估值，`n_unvalued=0`。这包括仍以历史价格估值的持仓，Discovery 最长陈旧 **1,604 个自然日**，10 bp 最大单账户期末残仓占权益 **11.33%**。本实验不模拟这些仓位的实际兑现价格。现有价格序列的历史复权和衔接异常也未在本轮修复。以上限制影响对净值、回撤及实际可交易性的解释。[组月收益、换手、现金和权益](../results/holding_ret_backtest_monthly_e009/backtest/group_returns.csv) · [未成交明细](../results/holding_ret_backtest_monthly_e009/backtest/unfilled_orders.csv) · [陈旧估值](../results/holding_ret_backtest_monthly_e009/backtest/stale_marks.csv) · [期末残仓](../results/holding_ret_backtest_monthly_e009/backtest/residual_holdings.csv)
+
+## 7. 前置实验档案
 
 <a id="e001"></a>
 
@@ -61,264 +244,8 @@
 - **局限和后续决策**　成交均价代理与未复权收盘市值可能不同，低换手率的舍入误差可能放大权重。覆盖率以面板中可观测正权重为分母。先固定该代理做零阈值试验，市场状态比例差异保留为待解释问题。
 - **状态和结果路径**　市场序列已发布。[结果目录](../results/mkt_holding_ret_20261203/market_state/) · [日频序列](../results/mkt_holding_ret_20261203/market_state/mkt_holding_ret.csv) · [权重覆盖与集中度](../results/mkt_holding_ret_20261203/market_state/weight_coverage.csv)
 
-<a id="e003"></a>
-
-### E003 · 零阈值筹码收益调整
-
-- **实验名称和日期**　`holding_ret_adj_monthly_20261204`，2026-12-04。
-- **研究动机和假设**　用同日市场赚钱效应判断原始筹码收益应做动量还是反转。在相同月份、样本和收益标签下，检验调整能否改善横截面排序和理论分组收益。
-- **实验设计**　在同一 Screen 评价 `holding_ret` 与 `holding_ret_adj`，窗口均为 250 日。Target 为 `monthly_open_to_open_return`，Sampling 为 `monthly`，十分组，Rank IC 最少 30 只有效股票。Discovery 58 个月和 Validation 22 个月，共 80 个有效月份。[配置快照](../results/holding_ret_adj_monthly_20261204/screen/experiment_config.json)
-- **关键口径**　`holding_ret_adj = holding_ret * sign(mkt_holding_ret)`。复用 E002 权重方法，从同一面板计算信号日市场状态。正值保留、负值反号、零值令有效原始因子变为零，缺失状态输出缺失。阈值固定为零。
-
-**项目 Screen 结果与外部参考。** 项目列从已发布的逐月序列合并计算，ICIR 和 T 值使用完整 80 个月的样本标准差。研报列单独保留表 1 数值，区间为 2016-01 至 2025-03。[逐月 Rank IC](../results/holding_ret_adj_monthly_20261204/screen/monthly_rank_ic.csv) · [逐月理论多空](../results/holding_ret_adj_monthly_20261204/screen/monthly_long_short_returns.csv) · [研报表 1](https://n.sinaimg.cn/spider20250418/452/w1080h172/20250418/cbd6-d3578774a64ec43163b8d01abe7d3480.png)
-
-| 指标 | 项目 `holding_ret` | 项目 `holding_ret_adj` | 研报 `holding_ret` | 研报 `holding_ret_adj` |
-| --- | ---: | ---: | ---: | ---: |
-| 平均 Rank IC | −4.69% | +6.78% | −4.55% | +6.67% |
-| 年化 ICIR | −1.113 | +1.707 | −1.011 | +1.562 |
-| IC 胜率 | 43.75% | 63.75% | 61.82% | 66.36% |
-| IC T 值 | −2.873 | +4.407 | −3.062 | +4.729 |
-| 月均多空（项目为 G10 − G1） | −0.91% | +2.46% | +1.02% | +2.25% |
-
-- **主要发现**　平均 Rank IC、ICIR 和月均理论多空在两个分段均改善。80 个信号月中，52 个市场状态为负，调整后的 Rank IC 等于原值反号；28 个状态为正，Rank IC 保持原值。两因子各月有效股票数一致。[逐月 Rank IC](../results/holding_ret_adj_monthly_20261204/screen/monthly_rank_ic.csv) · [月末市场状态](../results/mkt_holding_ret_20261203/market_state/mkt_holding_ret_monthly.csv) · [十分组收益](../results/holding_ret_adj_monthly_20261204/screen/monthly_group_returns.csv)
-- **局限**　项目市场正值比例与研报有差异（见 E002），具体归因待确认。两边的统计区间、股票覆盖与市场权重口径不能直接等同，研报的原始因子胜率和多空腿定义仍待核对。理论价差未纳入交易成本及卖空约束。
-- **后续决策**　保留零阈值版作为比较基准，下一步只改变筹码回看窗口。阈值优化、策略回测和推进已发布 Screen 的阶段均未安排在 E004。
-- **状态和结果路径**　仅 Screen 已发布，名单为 `pending`。尚未 Lock、Finalize 或 Backtest。[Screen 目录](../results/holding_ret_adj_monthly_20261204/screen/) · [名单状态](../results/holding_ret_adj_monthly_20261204/screen/selected_factors.json) · [分段评价汇总](../results/holding_ret_adj_monthly_20261204/screen/factor_evaluation.csv)
-
-<a id="e004"></a>
-
-### E004 · 筹码回看窗口敏感性
-
-- **实验名称和日期**　[holding_ret_lookback_sensitivity_v1](../results/holding_ret_lookback_sensitivity_v1/screen/)，2026-12-05。仅 Screen 已发布，名单为 pending。
-- **研究动机和假设**　检验零阈值调整的改善能否在多个筹码成本回看窗口下成立，并观察 250 日基准是否处于一段表现相近的窗口区间。
-- **数据与分段**　扩展后的 Daily Panel 覆盖 2015-12-16 至 2026-01-12。本次读取 2015-12-16 至 2024-12-31，首个信号 2018-01-31 的含当日 500 日窗口始于 2016-01-18。Discovery 为 2018-01-01 至 2022-12-31（58 个有效月），Validation 为 2023-01-01 至 2024-12-31（22 个有效月）。各分段排除两个退出端点越界的月末。12 个候选因子使用共同的 80 个信号月及收益端点。Final Test 2025 年数据未进入本次评价。
-- **实验配置**　各回看窗口包含信号当日。复用 250 日原名和原回调，其余窗口在 E004 运行入口中复制因子配置并单独设置回看。Target 为 monthly_open_to_open_return，Sampling 为 monthly，十等分组，横截面最少 30 只有效股票。[配置快照](../results/holding_ret_lookback_sensitivity_v1/screen/experiment_config.json) · [共同月频日程](../results/holding_ret_lookback_sensitivity_v1/screen/monthly_schedule.csv)
-
-| 回看（交易日） | 原始因子 | 调整因子 |
-| ---: | --- | --- |
-| 20 | holding_ret_20 | holding_ret_adj_20 |
-| 40 | holding_ret_40 | holding_ret_adj_40 |
-| 60 | holding_ret_60 | holding_ret_adj_60 |
-| 120 | holding_ret_120 | holding_ret_adj_120 |
-| 250 | holding_ret | holding_ret_adj |
-| 500 | holding_ret_500 | holding_ret_adj_500 |
-
-- **实现与评价口径**　对每个窗口的原始因子独立按 E002 流通市值代理加权，调整因子乘以同日市场状态的符号，阈值固定为零。Rank IC 为 Spearman，ICIR 用样本标准差和 √12 年化，IC 胜率为 IC 大于零的比例。分组收益是开盘到开盘的等权原始收益，理论多空为 G10 − G1，未扣交易成本。合并汇总直接使用全部 80 个逐月观测。
-
-**项目实测 · 原始 → 调整。** 下表为主要指标，各分段和合并后的胜率、T 值、G1/G10 收益与配对变化均可查表。有效股票数为同时有有效因子和收益标签的股票数，同一窗口的两个因子逐月一致。[分段指标](../results/holding_ret_lookback_sensitivity_v1/screen/factor_evaluation.csv) · [合并指标](../results/holding_ret_lookback_sensitivity_v1/screen/combined_factor_evaluation.csv) · [分段及合并配对变化](../results/holding_ret_lookback_sensitivity_v1/screen/paired_window_comparison.csv) · [逐月 IC 及有效股票数](../results/holding_ret_lookback_sensitivity_v1/screen/monthly_rank_ic.csv) · [逐月十分组](../results/holding_ret_lookback_sensitivity_v1/screen/monthly_group_returns.csv)
-
-| 回看 | Discovery 平均 IC | Validation 平均 IC | 合并平均 IC | 合并年化 ICIR | 合并 IC 胜率 | 合并月均多空 | 每月有效股票数范围 |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 20 | −2.04% → +1.63% | −2.71% → −1.55% | −2.22% → +0.75% | −0.640 → +0.214 | 38.75% → 57.50% | −0.98% → +0.77% | 3,075–4,984 |
-| 40 | −4.15% → +2.41% | −2.37% → −1.29% | −3.66% → +1.39% | −0.940 → +0.346 | 45.00% → 52.50% | −1.12% → +0.71% | 3,056–4,977 |
-| 60 | −4.58% → +5.41% | −2.24% → +0.09% | −3.93% → +3.94% | −0.986 → +0.989 | 45.00% → 61.25% | −1.06% → +1.49% | 3,025–4,967 |
-| 120 | −5.41% → +5.14% | −2.39% → +6.39% | −4.58% → +5.49% | −1.090 → +1.336 | 41.25% → 61.25% | −1.05% → +2.04% | 2,931–4,934 |
-| 250 | −5.41% → +6.57% | −2.81% → +7.34% | −4.69% → +6.78% | −1.113 → +1.707 | 43.75% → 63.75% | −0.91% → +2.46% | 2,702–4,872 |
-| 500 | −5.82% → +5.01% | −2.69% → +6.02% | −4.96% → +5.29% | −1.183 → +1.272 | 40.00% → 61.25% | −0.98% → +1.71% | 2,443–4,592 |
-
-**市场状态。** 比例以实际评价月份为分母，均值与中位数基于有效市场状态。六个窗口均无零值或缺失月份。[分段及合并市场状态汇总](../results/holding_ret_lookback_sensitivity_v1/screen/market_state_summary.csv) · [逐月市场状态及加权样本数](../results/holding_ret_lookback_sensitivity_v1/screen/monthly_market_state.csv)
-
-| 回看 | Discovery 正值月 | Validation 正值月 | 合并正值月 | 合并负值月 | 合并均值 | 合并中位数 |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 20 | 18/58 | 7/22 | 25（31.25%） | 55（68.75%） | −0.59% | −0.73% |
-| 40 | 22/58 | 8/22 | 30（37.50%） | 50（62.50%） | −0.92% | −1.23% |
-| 60 | 17/58 | 8/22 | 25（31.25%） | 55（68.75%） | −1.21% | −1.65% |
-| 120 | 19/58 | 9/22 | 28（35.00%） | 52（65.00%） | −1.72% | −2.21% |
-| 250 | 21/58 | 7/22 | 28（35.00%） | 52（65.00%） | −2.17% | −1.76% |
-| 500 | 21/58 | 4/22 | 25（31.25%） | 55（68.75%） | −2.18% | −1.53% |
-
-- **配对与基准校验**　480 个窗口与月份配对均满足 IC_adj = sign(mkt_holding_ret) × IC_raw，最大绝对误差为 0。250 日原始和调整因子的月度 IC、有效股票数、十分组收益、理论多空、信号日程和覆盖汇总与 E003 精确一致。250 日原始因子也与 E005 的 Screen 精确一致。[逐月符号检查](../results/holding_ret_lookback_sensitivity_v1/screen/monthly_ic_pair_check.csv)
-- **主要发现**　六个窗口的合并平均 IC、ICIR、胜率和理论多空均改善。120、250、500 日调整版在两段均保持正平均 IC 和超过 1 的 ICIR。250 日在这一区间内为局部峰值，两侧窗口的合并平均 IC 分别低 1.29 和 1.49 个百分点，仍保持同方向预测能力。20、40 日的调整 IC 在 Validation 仍为负，40 日在该段的胜率下降（54.55% → 36.36%），月均多空为 −0.14%。60 日调整 IC 从 Discovery 的 +5.41% 降至 Validation 的 +0.09%。市场状态合并正值率在 31.25% 至 37.50% 之间，逐月符号有差异，例如 120 日和 250 日虽同为 28 个正值月，仍有 8 个月符号不同。
-- **局限与决定**　随窗口加长，月均有效股票数从 20 日的 4,098 下降到 500 日的 3,499，窗口比较同时包含样本构成变化。市场权重沿用代理，E002 记录的与研报口径差异仍待解释。保留 250 日为历史对照，未根据最高 ICIR 选择窗口。E004 仅为敏感性 Screen，保持 pending，尚未 Lock、Finalize 或 Backtest。
-- **复现**　从仓库根目录运行 E004 专用入口，重新运行时指定未使用的实验名称。已发布产物不覆盖。[Screen 目录](../results/holding_ret_lookback_sensitivity_v1/screen/) · [配置快照](../results/holding_ret_lookback_sensitivity_v1/screen/experiment_config.json) · [名单状态](../results/holding_ret_lookback_sensitivity_v1/screen/selected_factors.json)
-
-```powershell
-python scripts/run_holding_ret_sensitivity.py --experiment holding_ret_lookback_sensitivity_v1
-```
-
-**外部参考 · 研报表 3。** 下表是研报 2016-01 至 2025-03 的调整因子结果。表内 250 日在平均 IC、年化 ICIR 和月均多空上居首，500 日较 250 日减弱。[研报正文 §2.3](https://finance.sina.com.cn/roll/2025-04-18/doc-inetqqsq4776690.shtml) · [研报表 3](https://n.sinaimg.cn/spider20250418/570/w1080h290/20250418/c459-234994cf47e227e32893b397ccfd9356.png)
-
-| 回看窗口（交易日） | 平均 IC | 年化 ICIR | IC 胜率 | IC T 值 | 月均多头超额 | 月均空头超额 | 月均多空 |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 20 | 1.51% | 0.390 | 57.27% | 1.181 | −0.19% | −1.06% | 0.86% |
-| 40 | 3.54% | 0.817 | 55.45% | 2.473 | 0.44% | −1.29% | 1.74% |
-| 60 | 4.14% | 0.949 | 60.91% | 2.872 | 0.50% | −1.19% | 1.69% |
-| 120 | 6.16% | 1.423 | 63.64% | 4.307 | 0.81% | −1.18% | 1.99% |
-| 250 | 6.67% | 1.562 | 66.36% | 4.729 | 1.04% | −1.21% | 2.25% |
-| 500 | 4.99% | 1.147 | 60.00% | 3.472 | 0.89% | −0.89% | 1.78% |
-
-<a id="e005"></a>
-
-### E005 · 框架解耦后的原始因子复核
-
-- **实验名称和日期**　`holding_ret_monthly_v2_check`，现存 Screen、Finalize 快照的文件修改日期均为 2026-12-03，具体执行时间未写入快照。
-- **研究动机和假设**　Factor、Target、Sampling 解耦后，保留 E001 的研究口径应能重现基准指标。
-- **实验设计和口径**　Factor 为 `holding_ret`，窗口 250 个市场交易日，Target 为 `monthly_open_to_open_return`，Sampling 为 `monthly`，十分组，Rank IC 最少 30 只有效股票。Screen 使用原 Discovery、Validation 分段。独立锁定原始因子后发布 Finalize，2025 年区间按其快照允许期后缓冲。
-- **项目结果和发现**　Screen 的 58/22 个月及主要统计量与 E001 历史记录一致。Finalize 的 Final Test 有 11 个月，平均 Rank IC −5.20%，年化 ICIR −1.855，月均理论多空 +0.25%。研报对照沿用 E001 的样本及方向限制。[Screen 汇总](../results/holding_ret_monthly_v2_check/screen/factor_evaluation.csv) · [Finalize 汇总](../results/holding_ret_monthly_v2_check/finalize/factor_evaluation.csv)
-- **局限和决策**　该结果可以核对原始基准并确认 2025 年原始因子表现已被观察。E003 的调整因子阶段另记，后续窗口选择使用 Discovery 和 Validation。
-- **状态和结果路径**　Screen 已发布，名单锁定 `holding_ret`，Finalize 已发布，未发现 Backtest 产物。[Screen 配置快照](../results/holding_ret_monthly_v2_check/screen/experiment_config.json) · [锁定名单](../results/holding_ret_monthly_v2_check/screen/selected_factors.json) · [Finalize 目录](../results/holding_ret_monthly_v2_check/finalize/)
-
-<a id="e006"></a>
-
-### E006 · 市场赚钱效应的切分阈值
-
-- **实验名称和日期**　[holding_ret_threshold_sensitivity_v1](../results/holding_ret_threshold_sensitivity_v1/screen/)，2026-12-05。仅 Screen 已发布，名单为 `pending`。
-- **研究问题**　固定 E003、E004 的 250 日筹码收益，检验 −2% 附近切分能否优于零阈值，以及排除阈值附近月份能否改善排序表现、结果是否跨分段一致。
-- **共同样本与实现**　一次计算 250 日原始因子及信号日市场状态，权重沿用 E002。共用月末采样及 `monthly_open_to_open_return` 标签，十分组，IC 最少 30 只有效股票。行情读取 2016-12-23 至 2024-12-31。Discovery（2018–2022）有 58 个信号月，Validation（2023–2024）有 22 个信号月。Screen 未使用 2025 年 Final Test。IC 为 Spearman，年化 ICIR 为平均 IC 除以样本标准差再乘 √12，月度理论多空为 G10 − G1，未扣交易成本。[快照](../results/holding_ret_threshold_sensitivity_v1/screen/experiment_config.json) · [共同日程](../results/holding_ret_threshold_sensitivity_v1/screen/monthly_schedule.csv)
-
-**实验一 · 阈值切分。** `F = H × sign(M − c)`。`M > c` 为动量，`M < c` 为反转，恰等于阈值时有限原值取零，缺失输入保留为 NaN。按研报表 7 使用 −6% 到 +2%，每次变化 1 个百分点。所有阈值均保留 58/22/80 个有效月。表中 ICIR 均为年化值，合并统计从逐月结果重新计算。[阈值完整指标](../results/holding_ret_threshold_sensitivity_v1/screen/threshold_summary.csv) · [逐月 IC](../results/holding_ret_threshold_sensitivity_v1/screen/threshold_monthly_ic.csv) · [市场状态](../results/holding_ret_threshold_sensitivity_v1/screen/threshold_market_state.csv) · [研报表 7](https://n.sinaimg.cn/spider20250418/669/w1080h389/20250418/e504-3013e50a17b050313c32b54888f726a7.png)
-
-| 阈值 | 合并动量/反转月（动量占比） | Discovery IC / ICIR | Validation IC / ICIR | 合并 IC / ICIR | 合并月均多空 |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| −6% | 60/20（75.00%） | 2.11% / 0.467 | 0.20% / 0.047 | 1.58% / 0.359 | 1.00% |
-| −5% | 58/22（72.50%） | 1.94% / 0.429 | −0.05% / −0.011 | 1.39% / 0.315 | 0.97% |
-| −4% | 54/26（67.50%） | 1.53% / 0.337 | 0.81% / 0.195 | 1.33% / 0.301 | 1.08% |
-| −3% | 46/34（57.50%） | 2.82% / 0.629 | 4.61% / 1.163 | 3.31% / 0.765 | 1.61% |
-| −2% | 41/39（51.25%） | 3.43% / 0.773 | 6.77% / 1.839 | 4.35% / 1.024 | 1.89% |
-| −1% | 37/43（46.25%） | 5.33% / 1.245 | 6.77% / 1.839 | 5.73% / 1.394 | 2.27% |
-| 0% | 28/52（35.00%） | 6.57% / 1.588 | 7.34% / 2.046 | 6.78% / 1.707 | 2.46% |
-| 1% | 25/55（31.25%） | 6.61% / 1.599 | 7.34% / 2.046 | 6.81% / 1.716 | 2.41% |
-| 2% | 18/62（22.50%） | 5.10% / 1.183 | 2.63% / 0.638 | 4.42% / 1.041 | 1.28% |
-
-**实验二 · 剔除区间。** 固定 `c = −2%`，按研报表 8 的网格取半宽 0 至 10 个百分点。`M > c + δ` 时用 `H`，`M < c − δ` 时用 `−H`，闭区间内的月份完全退出 IC、分组、理论多空汇总。研报零宽行保留全样本，本项目按闭区间规则处理恰等于中心的月份，此次没有这样的观测。分段和合并的胜率、T 值、G1/G10 均在 CSV 中。表中动量占比以保留月份为分母。[剔除完整指标](../results/holding_ret_threshold_sensitivity_v1/screen/exclusion_band_summary.csv) · [保留月 IC](../results/holding_ret_threshold_sensitivity_v1/screen/exclusion_band_monthly_ic.csv) · [逐月剔除原因](../results/holding_ret_threshold_sensitivity_v1/screen/exclusion_band_market_state.csv) · [研报表 8](https://n.sinaimg.cn/spider20250418/770/w1080h490/20250418/6e9a-194e8055d21bf067d8aeb61797d1b6be.png)
-
-| 半宽（百分点） | 合并剔除月 | 有效月 D/V/合并 | 保留动量占比 | Discovery IC / ICIR | Validation IC / ICIR | 合并 IC / ICIR | 合并月均多空 |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 0（0.00%） | 58 / 22 / 80 | 51.25% | 3.43% / 0.773 | 6.77% / 1.839 | 4.35% / 1.024 | 1.89% |
-| 1 | 9（11.25%） | 51 / 20 / 71 | 52.11% | 4.63% / 1.082 | 6.26% / 1.649 | 5.09% / 1.233 | 2.19% |
-| 2 | 26（32.50%） | 40 / 14 / 54 | 51.85% | 5.87% / 1.388 | 6.41% / 1.591 | 6.01% / 1.451 | 2.62% |
-| 3 | 33（41.25%） | 36 / 11 / 47 | 53.19% | 6.88% / 1.593 | 7.29% / 1.705 | 6.98% / 1.637 | 2.89% |
-| 4 | 42（52.50%） | 31 / 7 / 38 | 47.37% | 6.74% / 1.529 | 4.44% / 0.991 | 6.32% / 1.446 | 2.41% |
-| 5 | 50（62.50%） | 27 / 3 / 30 | 46.67% | 7.47% / 1.612 | 4.20% / 0.671 | 7.14% / 1.522 | 2.57% |
-| 6 | 58（72.50%） | 19 / 3 / 22 | 40.91% | 10.54% / 2.194 | 4.20% / 0.671 | 9.68% / 1.979 | 3.38% |
-| 7 | 60（75.00%） | 17 / 3 / 20 | 45.00% | 9.45% / 2.048 | 4.20% / 0.671 | 8.66% / 1.832 | 3.14% |
-| 8 | 63（78.75%） | 14 / 3 / 17 | 47.06% | 9.42% / 1.912 | 4.20% / 0.671 | 8.50% / 1.701 | 2.95% |
-| 9 | 67（83.75%） | 11 / 2 / 13 | 38.46% | 13.64% / 3.068 | −5.12% / −0.869 | 10.76% / 2.218 | 3.95% |
-| 10 | 71（88.75%） | 8 / 1 / 9 | 33.33% | 12.39% / 2.888 | 9.33% / — | 12.05% / 2.995 | 4.20% |
-
-- **阈值发现**　−2% 仍为正 IC，合并 IC 4.35%、ICIR 1.024、月均多空 1.89%，均低于零阈值的 6.78%、1.707 和 2.46%。两段的 IC 与 ICIR 都是零阈值较高。0% 与 +1% 两个相邻网格点的合并 IC 接近，Validation 的方向和统计完全相同。合并动量状态从 −6% 的 60/80 降至 +2% 的 18/80。研报在 −2% 报告 37.5% 动量占比、7.55% IC、1.821 ICIR、2.71% 月均多空。项目对应的动量占比为 51.25%，样本期和市场口径不同。本次没有支持 −2% 附近优于零阈值的证据。
-- **剔除发现**　合并 IC、ICIR 大体随半宽增加，但 3→4 和 6→8 个百分点出现回落。研报表 8 也有局部回落，例如 2→3 个百分点，整体方向向上。项目在半宽 1 个百分点时移除的 9 个月按原 −2% 方向的平均 IC 为 −1.49%，保留 71 个月为 5.09%。同一保留月的因子方向、IC、十分组与多空逐行等于无带宽的 −2% 版本。合并变化反映月份构成，不能据此推断逐月方向本身变得更准。
-- **分段差异和局限**　Discovery 从零半宽的 3.43% / 0.773 大体抬升。Validation 的 ICIR 在半宽 1、2、3 分别为 1.649、1.591、1.705，均低于零半宽 1.839。半宽 5–8 的 Validation 各仅 3 个月，半宽 9 剩 2 个月且平均 IC 为 −5.12%，半宽 10 仅 1 个月且无法估计 ICIR 与 T 值。半宽 10 的合并样本也只有 9 个月。因此本次对「远离阈值的月份合并表现较好」提供描述性支持，跨分段稳定性仍缺乏证据。
-- **基准与正确性**　零阈值逐月 IC、分组、多空、日程和覆盖与 E003 和 E004 的 250 日调整因子精确一致。两组共 1,121 条保留月 IC 符号检查误差为 0。所有剔除月份均不在对应候选的收益与 IC 输出中。[阈值分组](../results/holding_ret_threshold_sensitivity_v1/screen/threshold_group_returns.csv) · [阈值多空](../results/holding_ret_threshold_sensitivity_v1/screen/threshold_long_short_returns.csv) · [剔除分组](../results/holding_ret_threshold_sensitivity_v1/screen/exclusion_band_group_returns.csv) · [剔除多空](../results/holding_ret_threshold_sensitivity_v1/screen/exclusion_band_long_short_returns.csv)
-- **决策**　保留零阈值作历史对照。E006 仅作敏感性筛查，未根据 ICIR 选参数，也未 Lock、Finalize 或 Backtest。[名单状态](../results/holding_ret_threshold_sensitivity_v1/screen/selected_factors.json)
-
-<a id="e007"></a>
-
-### E007 · 零阈值筹码收益调整因子的 2025 年期外验证
-
-- **实验名称和日期**　[holding_ret_adj_oos_2025_v1](../results/holding_ret_adj_oos_2025_v1/screen/)，2026-12-05 发布 Screen，2026-12-06 执行 Lock 与 Finalize。
-- **研究问题**　检验 2018–2024 年观察到的市场状态调整规律能否在 2025 年继续表现出横截面预测能力。`holding_ret_adj` 为主要研究对象，`holding_ret` 为同期对照。E005 已经观察 2025 年原始因子的表现，因此本次检验调整因子的期外表现。该区间已经用于本项目的原始因子评价。
-- **固定配置**　250 个市场交易日、零阈值、沿用 E002 的流通市值代理权重和现有停牌规则。两个因子共用月末采样、`monthly_open_to_open_return` 标签、十分组和最少 30 只有效股票。理论多空为 G10 − G1，未扣交易成本。[Screen 配置快照](../results/holding_ret_adj_oos_2025_v1/screen/experiment_config.json)
-- **样本分段**　Discovery 为 2018-01-01 至 2022-12-31，Validation 为 2023-01-01 至 2024-12-31，Final Test 为 2025-01-01 至 2025-12-31。Screen 行情读取为 2016-12-23 至 2024-12-31。两个分段各有两个信号因退出端点跨段而排除，分别保留 58 和 22 个信号月。最后一个 Screen 标签的退出日为 2024-12-02。2025 年收益未进入本轮 Screen。[全信号与排除原因](../results/holding_ret_adj_oos_2025_v1/screen/signals.csv) · [月末执行日程](../results/holding_ret_adj_oos_2025_v1/screen/monthly_schedule.csv)
-
-**Screen 结果**
-
-| 分段 | 因子 | 有效月数 | 平均 Rank IC | 年化 ICIR | IC 胜率 | IC T 值 | G1 月均 | G10 月均 | 月均多空 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Discovery | holding_ret | 58 | −5.41% | −1.265 | 43.10% | −2.781 | +1.13% | +0.18% | −0.95% |
-| Discovery | holding_ret_adj | 58 | +6.57% | +1.588 | 62.07% | +3.490 | −0.50% | +1.80% | +2.30% |
-| Validation | holding_ret | 22 | −2.81% | −0.685 | 45.45% | −0.927 | +0.61% | −0.22% | −0.83% |
-| Validation | holding_ret_adj | 22 | +7.34% | +2.046 | 68.18% | +2.771 | −1.24% | +1.64% | +2.88% |
-
-- **历史基准核对**　两个因子的 160 条逐月 IC 与有效股票数、1,600 条十分组收益、160 条多空收益和全部分段汇总均与 E003、E004 的 250 日结果精确一致。原始因子与 E005 Screen 一致，调整因子与 E006 零阈值一致。两个分段的信号日、收益端点、标签配置及有效性覆盖同样一致。历史结果没有逐股标签明细，本轮核对的是标签定义、日程与覆盖汇总。[分段结果](../results/holding_ret_adj_oos_2025_v1/screen/factor_evaluation.csv) · [逐月 IC](../results/holding_ret_adj_oos_2025_v1/screen/monthly_rank_ic.csv) · [标签覆盖](../results/holding_ret_adj_oos_2025_v1/screen/target_coverage.csv)
-- **逐月配对**　80 个月使用相同的有效股票数，Rank IC 与市场符号的乘积关系最大绝对误差为 0。市场状态取自数据身份、因子、标签和源码均匹配的 E004 250 日运行，另与 E006 零阈值逐月核对。E004 已校验信号日的逐股键和调整因子缺失掩码，E007 保留同一输入和评价规则。合并有 28 个市场正值月、52 个负值月，调整后 IC 严格高于原值的有 34 个月（42.50%），另有 28 个月持平。合并平均 IC 增加 11.47 个百分点，月均理论多空增加 3.37 个百分点。这些是 Screen 的描述性比较。[逐月配对](../results/holding_ret_adj_oos_2025_v1/screen/paired_comparison/paired_monthly.csv) · [分段与市场状态汇总](../results/holding_ret_adj_oos_2025_v1/screen/paired_comparison/paired_summary.csv) · [相邻月份状态切换](../results/holding_ret_adj_oos_2025_v1/screen/paired_comparison/market_switch_summary.csv) · [来源与校验记录](../results/holding_ret_adj_oos_2025_v1/screen/paired_comparison/provenance.json)
-- **Screen 发布时的决策**　先确认同一配置下的 Screen 与历史基准一致，再锁定两个因子。原始因子保留为同期对照。
-
-**Finalize · 2025 年期外检验**
-
-- **2026-12-06**　经确认后，使用 E007 的 Screen 配置与摘要锁定两个因子，随后发布 Finalize。2025 年的原始因子已在 E005 被观察，E007 对调整因子进行期外检验，并用原始因子作同期对照。Backtest 未执行。[锁定名单](../results/holding_ret_adj_oos_2025_v1/finalize/selected_factors.json) · [Finalize 配置快照](../results/holding_ret_adj_oos_2025_v1/finalize/experiment_config.json)
-- **日程**　2025 年 12 个候选月中，1 至 11 月有效。11 月信号的退出日为 2026-01-05，使用既定期后行情缓冲。12 月信号为 2025-12-31，入场日为 2026-01-05，下一次月末信号为 2026-01-30。现有日历无法定位其后的首个交易日，且面板止于 2026-01-12。该月标记为 `calendar_tail`，整月排除。[信号及排除原因](../results/holding_ret_adj_oos_2025_v1/finalize/signals.csv) · [有效月度日程](../results/holding_ret_adj_oos_2025_v1/finalize/monthly_schedule.csv)
-
-| 因子 | 有效月数 | 月均有效股票数 | 平均 Rank IC | 年化 ICIR | IC 胜率 | IC T 值 | G1 月均 | G10 月均 | 月均理论多空 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| holding_ret | 11 | 4,872.55 | −5.20% | −1.855 | 27.27% | −1.776 | +3.10% | +3.35% | +0.25% |
-| holding_ret_adj | 11 | 4,872.55 | −0.10% | −0.032 | 27.27% | −0.031 | +2.54% | +3.90% | +1.36% |
-
-- **配对核对**　两个因子的 53,598 个有效股票–信号日键完全一致。用锁定面板重算同日市场状态和两个因子，并沿用标准标签核对逐月 IC。11 个月满足 `IC_adj = sign(M_t) × IC_raw`，最大绝对误差为 0。市场正值 7 个月、负值 4 个月，零值和缺失均为 0。调整后 IC 高于原始因子的有 2 个月（18.18%），持平 7 个月、低于 2 个月。[逐月配对](../results/holding_ret_adj_oos_2025_v1/finalize/paired_comparison/paired_monthly.csv) · [校验来源](../results/holding_ret_adj_oos_2025_v1/finalize/paired_comparison/provenance.json)
-
-| 当月市场状态 | 月数 | 原始平均 IC | 调整平均 IC | 原始月均理论多空 | 调整月均理论多空 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 正值 | 7 | −4.17% | −4.17% | +1.27% | +1.27% |
-| 负值 | 4 | −7.00% | +7.00% | −1.53% | +1.52% |
-
-- **状态切换**　相邻有效月中，负转正 2 次，正转负 1 次。负转正的两次切换中，调整因子的平均 IC 从切换前的 +16.52% 降至 −4.46%，切换后与原始因子一致。唯一一次正转负发生在 3 月，原始 IC 为 +4.86%，调整后为 −4.86%。[分状态汇总](../results/holding_ret_adj_oos_2025_v1/finalize/paired_comparison/paired_summary.csv) · [相邻月份切换](../results/holding_ret_adj_oos_2025_v1/finalize/paired_comparison/market_switch_summary.csv)
-- **历史基准复核**　Finalize 的 Discovery 和 Validation 在 11 份共同结果表中与 E007 Screen 精确一致。2025 年原始因子在同样的 11 份表中与 E005 Finalize 精确一致，涵盖信号与收益日程、IC 和有效股票数、十分组、多空及标签覆盖。[Finalize 评价汇总](../results/holding_ret_adj_oos_2025_v1/finalize/factor_evaluation.csv) · [E005 同期对照](../results/holding_ret_monthly_v2_check/finalize/factor_evaluation.csv)
-- **研究结论**　相较同期原始因子，调整后的平均 IC 提高 +5.09 个百分点，月均理论多空提高 +1.11 个百分点。调整后平均 IC 仍接近零且略负，正 IC 比例与对照相同。2025 年复现了市场状态对横截面排序的翻转机制，Screen 中的正平均 IC 未延续。11 个月的 ICIR、T 值及分状态均值仅作描述性比较；理论多空未扣交易成本。2025 年现已用于调整因子评价，后续若改变因子或参数，应将该区间视为已观察样本。
-
-**补充检验 · +1% 切分阈值（2026-12-07）**
-
-E007 Finalize 已观察后，在同一批 11 个 2025 年有效月上复用 E006 的阈值公式 `H × sign(M − 0.01)`。逐股重算原始筹码收益、同日市场状态和月度标签。原始与零阈值的 8 份评价表均精确复现 E007，53,598 个有效股票–信号日键与 +1% 版本一致。
-
-| 切分阈值 | 有效月数 | 平均 Rank IC | 年化 ICIR | IC 胜率 | IC T 值 | 月均理论多空 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0% | 11 | −0.10% | −0.032 | 27.27% | −0.031 | +1.36% |
-| +1% | 11 | +1.37% | +0.429 | 36.36% | +0.410 | +1.19% |
-
-+1% 的动量月从 7 个降为 6 个。唯一改变方向的信号日是 2025-11-28，当日市场筹码收益为 +0.826%，因子从动量切换为反转。该月 Rank IC 从 −8.09% 变为 +8.09%，理论多空从 +0.94% 变为 −0.95%。总体平均 IC 提高 1.47 个百分点，月均理论多空下降 0.17 个百分点。全部差异来自这一个月。此结果只用于已观察样本上的阈值敏感性对照，零阈值仍保留为 E007 的锁定基准。[评价汇总](../results/holding_ret_adj_plus_1pct_2025_v1/posthoc/factor_evaluation.csv) · [逐月配对](../results/holding_ret_adj_plus_1pct_2025_v1/posthoc/paired_monthly.csv) · [十分组收益](../results/holding_ret_adj_plus_1pct_2025_v1/posthoc/monthly_group_returns.csv) · [来源与配置](../results/holding_ret_adj_plus_1pct_2025_v1/posthoc/provenance.json)
-
-<a id="e008"></a>
-
-### E008 · 筹码收益因子的月频组合基准
-
-- **运行与范围**　2026-12-09，使用 E007 锁定的 250 日 `holding_ret` 和零阈值 `holding_ret_adj`。对照沿用月末信号和开盘到开盘端点，Discovery、Validation、Final Test 分别运行 58、22、11 个月。2025 年为已观察样本，12 月信号因缺完整退出日排除。
-- **组合、成本与数据**　按信号日分成 G1–G10，各组等权独立核算。原始因子多 G1、空 G10，调整因子多 G10、空 G1。多空沿用两腿各 100% 名义的理论价差和估算成本。测试单边 5、10、20 bp，10 bp 为基准，年无风险利率为零。先在完整市场算因子，组合层排除 `sz.302132`。两个报价端点均须是 `adjustflag=1`、正常交易和有限正开盘价。缺失持仓保留原目标权重，沿用旧模型传播缺失，不填充收益。
-- **有效性**　每个因子均有 360,858 个目标股票月，其中 1,371 个缺失收益，1,145 个退出端点无效，306 个入场端点无效，80 个两端均无效。Discovery 首月所有分组净值即中断。例如原始因子 G1 的 `sh.600241` 在 2018-02-01 入场报价有效，2018-03-01 退出不可交易。
-
-| 分段 | 每因子缺失持仓 / 退出端点 | 原始 / 调整有效分组净收益月 | 每因子有效理论多空毛／净收益月 |
-| --- | --- | --- | --- |
-| Discovery | 1,011 / 855 | 104 / 97（各应有 580） | 6 / 1（应有 58） |
-| Validation | 206 / 159 | 87 / 85（各应有 220） | 6 / 2（应有 22） |
-| Final Test | 154 / 131 | 12 / 13（各应有 110） | 1 / 1（应有 11） |
-
-- **价格连续性**　目标持仓期间关联到 23,398 个去重的相邻正常交易报价差异，复权标记均为 1。前收盘相对上日收盘差异绝对值至少 1% 的有 21 个，至少 20% 的有 2 个，都在 Discovery。这些是复核候选，基准收益未按跳幅删改。
-- **状态与结论**　严格基准已发布。三个费率、两个因子、全部分段的分组及理论多空序列均存在缺失期，完整绩效保留为空。仅有收益的月份不代表全样本表现。后续若要核算可执行净值，需要先为买入失败和退出失败固定明确的持仓和资金处理规则。
-
-[实验快照](../results/holding_ret_backtest_monthly_v1/backtest/experiment_config.json) · [月度分组](../results/holding_ret_backtest_monthly_v1/backtest/group_returns.csv) · [理论多空](../results/holding_ret_backtest_monthly_v1/backtest/monthly_portfolio_returns.csv) · [绩效表](../results/holding_ret_backtest_monthly_v1/backtest/performance_summary.csv) · [缺失明细](../results/holding_ret_backtest_monthly_v1/backtest/invalid_holdings.csv) · [价格衔接诊断](../results/holding_ret_backtest_monthly_v1/backtest/price_continuity.csv)
-
-<a id="e009"></a>
-
-### E009 · 月频账户结转与最终回测
-
-- **冻结的研究设计**　按 E007 锁定口径直接复用 E008 已发布的股票、组号、等权目标和 58／22／11 个独立月度持有期。保留 E008 对 `sz.302132` 的既有排除。2025 年为已观察样本，无风险利率为零。使用原面板的开盘价和收盘价，复权标记不参与报价过滤。报价质量仍是结果局限。
-- **成交与估值**　每组独立记录现金和实际研究单位。未成交新增买入资金留在现金，先执行可卖的减仓，资金不足时按比例缩减可执行买单，费用只按实际买卖金额收取。停牌、缺行和开盘价无效分别记录。已有仓位在执行日无法卖出时继续持有，以当次开盘前最近正常交易的有效收盘价估值并记录日期。期末能卖的仓位实际清仓并计费，剩余仓位计入期末估值。
-- **收益口径**　分组净收益由账户权益实际变化计算，毛收益在相同成交路径上加回当期费用。合成多空按多头组毛收益减空头组毛收益，再扣两组各自的费用率；原始因子多 G1、空 G10，调整因子多 G10、空 G1。合成复利仅为研究序列，无融券、保证金或真实卖空账户。
-
-**10 bp 合成多空净结果**
-
-| 因子 | 样本段 | 月数 | 累计收益 | 年化收益 | 年化波动 | Sharpe | 最大回撤 | 月胜率 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| holding_ret | Discovery | 58 | +35.41% | +6.47% | 18.23% | 0.433 | -45.12% | 50.00% |
-| holding_ret | Validation | 22 | +6.59% | +3.54% | 17.39% | 0.284 | -15.20% | 59.09% |
-| holding_ret | Final_Test | 11 | -8.33% | -9.05% | 13.19% | -0.656 | -14.94% | 36.36% |
-| holding_ret_adj | Discovery | 58 | +187.73% | +24.44% | 17.12% | 1.371 | -15.08% | 62.07% |
-| holding_ret_adj | Validation | 22 | +72.22% | +34.52% | 14.94% | 2.080 | -9.25% | 77.27% |
-| holding_ret_adj | Final_Test | 11 | +14.23% | +15.62% | 12.06% | 1.265 | -5.30% | 63.64% |
-
-**年化收益对单边成本的敏感性**
-
-| 因子 | 样本段 | 5 / 10 / 20 bp |
-| --- | --- | ---: |
-| holding_ret | Discovery | +7.79% / +6.47% / +3.89% |
-| holding_ret | Validation | +4.87% / +3.54% / +0.94% |
-| holding_ret | Final_Test | -7.62% / -9.05% / -11.85% |
-| holding_ret_adj | Discovery | +26.32% / +24.44% / +20.76% |
-| holding_ret_adj | Validation | +36.50% / +34.52% / +30.64% |
-| holding_ret_adj | Final_Test | +17.66% / +15.62% / +11.64% |
-
-- **账户覆盖与剩余风险**　10 bp 的 1,820 个组月均可核算权益。月末陈旧估值占单组权益的最高比例为 11.80%，记录的最长陈旧天数为 1,604 个自然日。期末无法清仓的持仓行数为 Discovery 144、Validation 80、Final_Test 48，最高单账户残仓占权益 11.33%。这部分权益依赖已披露日期的历史报价。
-- **状态**　E009 完整结果已发布，E001–E008 历史结果保留。样本、信号和两条腿在执行前已固定，观察 2025 年结果后未做参数调整。
-
-[配置快照](../results/holding_ret_backtest_monthly_e009/backtest/experiment_config.json) · [分组收益和净值](../results/holding_ret_backtest_monthly_e009/backtest/group_returns.csv) · [合成多空](../results/holding_ret_backtest_monthly_e009/backtest/monthly_portfolio_returns.csv) · [绩效表](../results/holding_ret_backtest_monthly_e009/backtest/performance_summary.csv) · [未成交](../results/holding_ret_backtest_monthly_e009/backtest/unfilled_orders.csv) · [陈旧估值](../results/holding_ret_backtest_monthly_e009/backtest/stale_marks.csv) · [期末残仓](../results/holding_ret_backtest_monthly_e009/backtest/residual_holdings.csv)
-
-## 4. 后续研究计划
-
-- **已完成**　E004 六窗口 Screen 已覆盖共同的 80 个评价月。各窗口使用独立市场状态，250 日继续作为对照基准。当前没有基于 E004 锁定窗口的决定。
-- **待讨论**　在共同样本期复核市场正值比例及权重覆盖，核对研报原始因子的胜率与多空腿。是否进一步验证阈值、开展权重代理敏感性或推进调整因子的 Backtest，另行决定并记录。
-
-## 5. 维护规则
-
-1. 按 E 编号追加索引和详情，保留失败、中断和被否决的试验。补录或更正时注明日期、证据和变更的决策，历史记录继续保留。
-2. 每条详情依次记录实验名和日期、研究动机与假设、Factor／Target／Sampling 与参数、样本分段、关键口径、结果与研报对照、发现、局限、下一步决定、状态和结果链接。
-3. 把项目实测、外部参考和实现假设分开。未查证的信息写“待确认”。只记录关键指标，逐期明细和完整参数分别链接结果 CSV 和配置快照。
-4. 已完成的运行填写与 `results/<experiment_name>/` 一致的目录名。找到结果后使用实际链接；缺失时记录原路径和可验证的证据；计划仅记拟用名与 Planned，运行后补齐实际产物。
-5. Screen、Lock、Finalize、Backtest 按产物分别确认。记录已观察的期外范围。更换因子定义或参数时使用新实验名，保留原产物及当时的研究决策。
+## 8. 当前状态与记录规则
+
+- **已完成**　E009 已发布两因子、三分段、三档费率的组合回测。E008 作为缺失传播的历史基准保留，原「推进调整因子的 Backtest」待办已完成。
+- **仍待确认**　E001 原始目录、原快照及具体执行记录缺失。E002 市场权重、与研报市场状态比例的差异，以及研报原始因子的胜率与多空腿口径仍无进一步核验。E005 的确切执行时刻未写入快照。E009 产物提供归一化模拟金额和历史估值，无法确认人民币实盘成交额、融券与融资成本或残仓的实际回收额。
+- **维护**　保留失败实验和当时的研究决策，修订数字时附来源与字段，区分项目实测、外部参考和实现假设。按发布产物分别标注 Screen、Lock、Finalize 和 Backtest 状态。新配置另存新实验，已观察样本继续如实标记。
