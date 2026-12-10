@@ -20,6 +20,7 @@
 | [E006](#e006) | [holding_ret_threshold_sensitivity_v1](../results/holding_ret_threshold_sensitivity_v1/screen/) | 切分阈值和阈值附近剔除是否改善预测？ | 250 日，阈值 −6% 至 +2%，以 −2% 为中心剔除 0 至 10 个百分点 | Screen 已发布，名单 pending | −2% 弱于零阈值。扩大半宽后合并指标总体上升，Validation 支持有限 |
 | [E007](#e007) | [holding_ret_adj_oos_2025_v1](../results/holding_ret_adj_oos_2025_v1/screen/) | 零阈值调整在 2025 年是否仍具有预测能力？ | 250 日、零阈值，保留原始因子作同期对照 | Screen、Lock、Finalize 已发布 | 2025 年调整后平均 IC 接近零，月均理论多空提高 |
 | [E008](#e008) | [holding_ret_backtest_monthly_v1](../results/holding_ret_backtest_monthly_v1/backtest/) | 筹码收益能否转化为组合收益？ | 锁定两个因子，月频等权，5／10／20 bp | 严格基准已发布，完整绩效不可得 | 缺失端点使分组净值中断 |
+| [E009](#e009) | [holding_ret_backtest_monthly_e009](../results/holding_ret_backtest_monthly_e009/backtest/) | 停牌结转后两个固定方向的组合表现如何？ | E008 冻结目标，独立账户，5／10／20 bp | 已完成 | 三个分段完整核算，单列陈旧估值和残仓 |
 
 索引纳入当前可核对的研究结果和已指定的历史、计划实验。行情完整性审计单独存放。[数据审计目录](../results/data_audit/)
 
@@ -273,6 +274,41 @@ E007 Finalize 已观察后，在同一批 11 个 2025 年有效月上复用 E006
 - **状态与结论**　严格基准已发布。三个费率、两个因子、全部分段的分组及理论多空序列均存在缺失期，完整绩效保留为空。仅有收益的月份不代表全样本表现。后续若要核算可执行净值，需要先为买入失败和退出失败固定明确的持仓和资金处理规则。
 
 [实验快照](../results/holding_ret_backtest_monthly_v1/backtest/experiment_config.json) · [月度分组](../results/holding_ret_backtest_monthly_v1/backtest/group_returns.csv) · [理论多空](../results/holding_ret_backtest_monthly_v1/backtest/monthly_portfolio_returns.csv) · [绩效表](../results/holding_ret_backtest_monthly_v1/backtest/performance_summary.csv) · [缺失明细](../results/holding_ret_backtest_monthly_v1/backtest/invalid_holdings.csv) · [价格衔接诊断](../results/holding_ret_backtest_monthly_v1/backtest/price_continuity.csv)
+
+<a id="e009"></a>
+
+### E009 · 月频账户结转与最终回测
+
+- **冻结的研究设计**　按 E007 锁定口径直接复用 E008 已发布的股票、组号、等权目标和 58／22／11 个独立月度持有期。保留 E008 对 `sz.302132` 的既有排除。2025 年为已观察样本，无风险利率为零。使用原面板的开盘价和收盘价，复权标记不参与报价过滤。报价质量仍是结果局限。
+- **成交与估值**　每组独立记录现金和实际研究单位。未成交新增买入资金留在现金，先执行可卖的减仓，资金不足时按比例缩减可执行买单，费用只按实际买卖金额收取。停牌、缺行和开盘价无效分别记录。已有仓位在执行日无法卖出时继续持有，以当次开盘前最近正常交易的有效收盘价估值并记录日期。期末能卖的仓位实际清仓并计费，剩余仓位计入期末估值。
+- **收益口径**　分组净收益由账户权益实际变化计算，毛收益在相同成交路径上加回当期费用。合成多空按多头组毛收益减空头组毛收益，再扣两组各自的费用率；原始因子多 G1、空 G10，调整因子多 G10、空 G1。合成复利仅为研究序列，无融券、保证金或真实卖空账户。
+
+**10 bp 合成多空净结果**
+
+| 因子 | 样本段 | 月数 | 累计收益 | 年化收益 | 年化波动 | Sharpe | 最大回撤 | 月胜率 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| holding_ret | Discovery | 58 | +35.41% | +6.47% | 18.23% | 0.433 | -45.12% | 50.00% |
+| holding_ret | Validation | 22 | +6.59% | +3.54% | 17.39% | 0.284 | -15.20% | 59.09% |
+| holding_ret | Final_Test | 11 | -8.33% | -9.05% | 13.19% | -0.656 | -14.94% | 36.36% |
+| holding_ret_adj | Discovery | 58 | +187.73% | +24.44% | 17.12% | 1.371 | -15.08% | 62.07% |
+| holding_ret_adj | Validation | 22 | +72.22% | +34.52% | 14.94% | 2.080 | -9.25% | 77.27% |
+| holding_ret_adj | Final_Test | 11 | +14.23% | +15.62% | 12.06% | 1.265 | -5.30% | 63.64% |
+
+**年化收益对单边成本的敏感性**
+
+| 因子 | 样本段 | 5 / 10 / 20 bp |
+| --- | --- | ---: |
+| holding_ret | Discovery | +7.79% / +6.47% / +3.89% |
+| holding_ret | Validation | +4.87% / +3.54% / +0.94% |
+| holding_ret | Final_Test | -7.62% / -9.05% / -11.85% |
+| holding_ret_adj | Discovery | +26.32% / +24.44% / +20.76% |
+| holding_ret_adj | Validation | +36.50% / +34.52% / +30.64% |
+| holding_ret_adj | Final_Test | +17.66% / +15.62% / +11.64% |
+
+- **账户覆盖与剩余风险**　10 bp 的 1,820 个组月均可核算权益。月末陈旧估值占单组权益的最高比例为 11.80%，记录的最长陈旧天数为 1,604 个自然日。期末无法清仓的持仓行数为 Discovery 144、Validation 80、Final_Test 48，最高单账户残仓占权益 11.33%。这部分权益依赖已披露日期的历史报价。
+- **状态**　E009 完整结果已发布，E001–E008 历史结果保留。样本、信号和两条腿在执行前已固定，观察 2025 年结果后未做参数调整。
+
+[配置快照](../results/holding_ret_backtest_monthly_e009/backtest/experiment_config.json) · [分组收益和净值](../results/holding_ret_backtest_monthly_e009/backtest/group_returns.csv) · [合成多空](../results/holding_ret_backtest_monthly_e009/backtest/monthly_portfolio_returns.csv) · [绩效表](../results/holding_ret_backtest_monthly_e009/backtest/performance_summary.csv) · [未成交](../results/holding_ret_backtest_monthly_e009/backtest/unfilled_orders.csv) · [陈旧估值](../results/holding_ret_backtest_monthly_e009/backtest/stale_marks.csv) · [期末残仓](../results/holding_ret_backtest_monthly_e009/backtest/residual_holdings.csv)
 
 ## 4. 后续研究计划
 
