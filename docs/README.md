@@ -709,6 +709,20 @@ python scripts/run_holding_ret_threshold_sensitivity.py --experiment holding_ret
 
 结果发布到 `results/<experiment>/screen/`。`threshold_summary.csv` 和 `exclusion_band_summary.csv` 各自包含分段、合并指标及样本月数。对应前缀的月度 IC、市场状态、分组和多空明细分别保存，快照记录阈值、带宽和权重口径。正式实验设置和结论见 [E006 实验记录](../reports/experiment_log.md#e006)。
 
+## 6.9 市场状态滞回（E010）
+
+从项目根目录运行，使用尚未发布的实验名称。默认输出到 `results/holding_ret_hysteresis_e010/study/`，可用 `--experiment NAME` 指定新目录。
+
+```powershell
+python -m scripts.run_holding_ret_hysteresis_e010
+```
+
+固定测试 0.5%、1.0%、2.0% 三个滞回半宽。首次有效市场筹码收益以当月符号初始化，之后超过上界或低于下界时采用对应方向。闭区间内及缺失观测沿用已有状态。E010 按 E002 的完整 96 个月顺序更新状态，其中 91 个月与 E007 的有效持有期逐月核对。状态跨分段连续，Discovery、Validation 和 Final Test 的组合账户仍分别初始化。2025 年为已观察样本。
+
+因子评价以 E007 已发布的原始 Rank IC 按当月状态变号，分组收益复用 E007 和 E006 已发布的精确结果。组合复用 E008/E009 对照持仓和 E009 账户，以单边 5、10、20 bp 计费，原始因子及零阈值对照直接读取 E009 已发布结果。2019-06-28、2019-10-31、2022-06-30 对涉及反转的候选用冻结等权十分组反置组号（`11 - group`），保留各组的股票及等权权重，组界可能与逐股因子反号后重新排序的精确分组不同。
+
+`factor_evaluation.csv` 记录因子评价，`monthly_market_states.csv` 和 `state_diagnostics.csv` 记录状态、切换与持续期，`target_sources.csv` 标记组合目标来源及冻结组反置。组合结果见 `performance_summary.csv` 和 `cost_sensitivity.csv`，复核说明见 [E010 实验记录](../reports/experiment_log.md#e010)。
+
 # 7. 回测输出文件说明
 
 | 文件 | 主要内容 |
